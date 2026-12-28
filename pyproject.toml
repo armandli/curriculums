@@ -1,0 +1,36 @@
+[project]
+name = "curriculums"
+version = "0.1.0"
+description = "Interactive marimo notebooks on machine learning, math, statistics and computer science"
+readme = "README.md"
+license = "MIT"
+# Matches the Python in the browser runtime (Pyodide 314.x), so local == published.
+requires-python = "==3.14.*"
+dependencies = [
+    "altair>=6.4.0",
+    "anywidget>=0.11.0",
+    "marimo>=0.26.1",
+    "matplotlib>=3.11.2",
+    "numpy>=2.5.5",
+    "pandas>=3.1.2",
+    "scipy>=1.18.1",
+    "sympy>=1.14.0",
+    "traitlets>=5.16.1",
+    "typer>=0.30.2",
+    "wigglystuff>=0.6.3",
+]
+
+[dependency-groups]
+dev = [
+    "ruff>=0.17.8",
+]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint.per-file-ignores]
+# marimo writes a trailing `return` in every cell.
+"notebooks/**" = ["PLR1711"]
