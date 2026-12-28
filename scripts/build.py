@@ -27,6 +27,7 @@ SUBJECTS = {
     "mathematics": "Mathematics",
     "statistics": "Statistics",
     "machine-learning": "Machine learning",
+    "signal-processing": "Signal processing",
     "finance": "Finance and trading",
     "algorithms": "Algorithms",
     "programming-languages": "Programming languages",

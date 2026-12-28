@@ -121,7 +121,7 @@ def trace(source, call, limit=2000):
     previous = sys.gettrace()
     sys.settrace(tracer)
     try:
-        exec(compile(source, "<lesson>", "exec"), scope)
+        exec(compile(source, "<lesson>", "exec"), scope)  # noqa: S102
         result = eval(call, scope)
     finally:
         sys.settrace(previous)
@@ -171,7 +171,7 @@ another. Run it through `trace`: its step limit stops endless loops, which would
 try:
     _ok = all(trace(editor.value, f"double({n})")[1] == 2 * n for n in range(5))
     _message = "All tests pass." if _ok else "Not yet: double(3) should be 6."
-except Exception as error:  # the reader's code can fail in any way
+except Exception as error:  # noqa: BLE001, the reader's code can fail in any way
     _ok, _message = False, f"{type(error).__name__}: {error}"
 mo.callout(_message, kind="success" if _ok else "warn")
 ```
