@@ -189,8 +189,11 @@ source = { virtual = "." }
 dependencies = [
     { name = "altair" },
     { name = "anywidget" },
+    { name = "drawdata" },
     { name = "marimo" },
+    { name = "marimo-learn" },
     { name = "matplotlib" },
+    { name = "modist" },
     { name = "numpy" },
     { name = "pandas" },
     { name = "scipy" },
@@ -209,8 +212,11 @@ dev = [
 requires-dist = [
     { name = "altair", specifier = ">=6.4.0" },
     { name = "anywidget", specifier = ">=0.11.0" },
+    { name = "drawdata", specifier = ">=0.5.4" },
     { name = "marimo", specifier = ">=0.26.1" },
+    { name = "marimo-learn", specifier = ">=0.14.0" },
     { name = "matplotlib", specifier = ">=3.11.2" },
+    { name = "modist", specifier = ">=0.7.1" },
     { name = "numpy", specifier = ">=2.5.5" },
     { name = "pandas", specifier = ">=3.1.2" },
     { name = "scipy", specifier = ">=1.18.1" },
@@ -230,6 +236,15 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/a9/95/a3dbbb5028f35eafb79008e7522a75244477d2838f38cbb722248dabc2a8/cycler-0.12.1.tar.gz", hash = "sha256:88bb128f02ba341da8ef447245a9e138fae777f6a23943da4540077d3601eb1c", size = 7615, upload-time = "2023-10-07T05:32:18.335Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/e7/05/c19819d5e3d95294a6f5947fb9b9629efb316b96de511b418c53d245aae6/cycler-0.12.1-py3-none-any.whl", hash = "sha256:85cef7cff222d8644161529808465972e51340599459b8ac3ccbac5a854e0d30", size = 8321, upload-time = "2023-10-07T05:32:16.783Z" },
+]
+
+[[package]]
+name = "distparams"
+version = "0.3.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/8f/9e/0bfe25acc49c3a868c8d1d400c67937139a500577dd772048a485c41bfff/distparams-0.3.0.tar.gz", hash = "sha256:d5365958c95398cff8c1f0c5feb624500f8af20aac05dbe0f7f20a68195ef44f", size = 53455, upload-time = "2026-09-09T12:07:27.869Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/d6/17/2c1a332b403d5e24b17707d0930fb023497edc587b9f2b7a78f2a1dc9d57/distparams-0.3.0-py3-none-any.whl", hash = "sha256:0c76f3b8f9e9f9945c04c054237cc41ac199801a177c78179534d257072ba3f1", size = 90958, upload-time = "2026-09-09T12:07:26.619Z" },
 ]
 
 [[package]]
@@ -496,6 +511,19 @@ wheels = [
 ]
 
 [[package]]
+name = "marimo-learn"
+version = "0.14.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "anywidget" },
+    { name = "marimo" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/bb/3d/f512b620acfa85145a6f99f59ebebb43866da347a2a9acbc22a258992b1d/marimo_learn-0.14.0.tar.gz", hash = "sha256:bb75d31a7ce9230003d17828c12ed886e7efba26a8806bf40e3c69b614ac49f1", size = 724010, upload-time = "2026-04-25T20:37:03.928Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/2c/0f/aa8f6a355f1ad26557115dfb44c951926531a622bb70789ab131e1094f14/marimo_learn-0.14.0-py3-none-any.whl", hash = "sha256:f2b4bcaf1b19819b542a532477d06dd303a416104b7b475a9c8658b91477becb", size = 184961, upload-time = "2026-04-25T20:37:02.461Z" },
+]
+
+[[package]]
 name = "markdown"
 version = "3.11.5"
 source = { registry = "https://pypi.org/simple" }
@@ -611,6 +639,19 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/d6/54/cfe61301667036ec958cb99bd3efefba235e65cdeb9c84d24a8293ba1d90/mdurl-0.1.2.tar.gz", hash = "sha256:bb413d29f5eea38f31dd4754dd7377d4465116fb207585f97bf925588687c1ba", size = 8729, upload-time = "2022-08-14T12:40:10.846Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/b3/38/89ba8ad64ae25be8de66a6d463314cf1eb366222074cfda9ee839c56a4b4/mdurl-0.1.2-py3-none-any.whl", hash = "sha256:84008a41e51615a49fc9966191ff91509e3c40b939176e643fd50a5c2196b8f8", size = 9979, upload-time = "2022-08-14T12:40:09.779Z" },
+]
+
+[[package]]
+name = "modist"
+version = "0.7.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "anywidget" },
+    { name = "distparams" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/8e/1d/ec2ecdb70375d2c1ed4c17217c3216eccf65f1a2c9fedadb2e30b03e4d8a/modist-0.7.1.tar.gz", hash = "sha256:5f3e783d46b25d53ec92267aeebb817a6fa256e0b5e6ae7e1b78e37be0d7afee", size = 512679, upload-time = "2026-09-17T12:47:50.242Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/da/85/b94dc83da44ee36d6d15760955eed10c0989c20a391b9a344e5de5a3a223/modist-0.7.1-py3-none-any.whl", hash = "sha256:c37f5dc78648ff2d5aa722625b4f34e91c0ec99e8c937f47f8f3a6fa51143a9f", size = 533659, upload-time = "2026-09-17T12:47:49.033Z" },
 ]
 
 [[package]]

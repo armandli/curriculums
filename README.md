@@ -1,8 +1,9 @@
 # curriculums
 
-Interactive notebooks on machine learning, mathematics, statistics, algorithms, programming
-languages, software architecture and research papers. High school math and basic programming are
-enough to start; anything more is covered by optional refreshers inside each notebook.
+Interactive notebooks on machine learning, mathematics, statistics, finance and trading,
+algorithms, programming languages, software architecture and research papers. High school math and
+basic programming are enough to start; anything more is covered by optional refreshers inside each
+notebook. The finance notebooks are for education only, not investment advice.
 
 **Read them at <https://armandli.github.io/curriculums/>.** Nothing to install: Python runs in your browser.
 

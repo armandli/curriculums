@@ -1,7 +1,7 @@
 [project]
 name = "curriculums"
 version = "0.1.0"
-description = "Interactive marimo notebooks on machine learning, math, statistics and computer science"
+description = "Interactive marimo notebooks on machine learning, math, statistics, finance, trading and computer science"
 readme = "README.md"
 license = "MIT"
 # Matches the Python in the browser runtime (Pyodide 314.x), so local == published.
@@ -9,8 +9,11 @@ requires-python = "==3.14.*"
 dependencies = [
     "altair>=6.4.0",
     "anywidget>=0.11.0",
+    "drawdata>=0.5.4",
     "marimo>=0.26.1",
+    "marimo-learn>=0.14.0",
     "matplotlib>=3.11.2",
+    "modist>=0.7.1",
     "numpy>=2.5.5",
     "pandas>=3.1.2",
     "scipy>=1.18.1",

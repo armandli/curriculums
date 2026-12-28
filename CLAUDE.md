@@ -1,6 +1,7 @@
 # Curriculums
 
-Public educational marimo notebooks, published to GitHub Pages. See README.md for the commands,
+Public educational marimo notebooks on machine learning, math, statistics, finance and trading, and
+computer science, published to GitHub Pages. See README.md for the commands,
 the notebook header and the `wasm`/`static` runtimes.
 
 ## Content rules
@@ -10,6 +11,8 @@ the notebook header and the `wasm`/`static` runtimes.
 - Teach through interaction, visuals and proofs. Keep text to a sentence or two per idea.
 - Reveal proofs step by step, next to something the reader can manipulate.
 - Hide code (`hide_code=True`) except where the code itself is the lesson.
+- Finance notebooks teach how things work, never what to buy or sell. Use synthetic data, or public
+  data whose license allows republishing, and say which.
 - Paper notebooks link the paper and explain its core idea on a toy example.
 
 ## Technical rules
