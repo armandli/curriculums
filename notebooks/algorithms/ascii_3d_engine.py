@@ -12,7 +12,7 @@
 #
 # [tool.curriculum]
 # title = "Build a 3D engine that draws with letters"
-# summary = "Turn 26 triangles into a house made of characters: every step of a 3D engine, why it's needed, and a fast C++ version."
+# summary = "Turn triangles into a house made of letters: every step of a 3D engine and why it's needed, fast C++, then colour, shadows and ray tracing."
 # runtime = "wasm"
 # ///
 
@@ -171,6 +171,115 @@ with app.setup:
     .bd .say { min-height: 2.9em; line-height: 1.45; margin: 6px 0; max-width: 740px; }
     .bd pre { font: 11px/1.2 "DejaVu Sans Mono", Menlo, Consolas, monospace; margin: 0; padding: 8px 10px; width: max-content; max-width: 100%;
       box-sizing: border-box; overflow: hidden; background: #14181d; color: #e8edf2; border-radius: 8px; cursor: grab; touch-action: pan-y; user-select: none; }
+    """
+
+    # The coloured engine, for the last three sections.
+    STUDIO_JS = """
+    // The engine of studio.hpp, with switches. `count` collects the triangle tests of the rays.
+    const plus = (a, b, k = 1) => [a[0] + k * b[0], a[1] + k * b[1], a[2] + k * b[2]];
+    const COLORS = { wall: [.93, .8, .56], glass: [.36, .68, .95], door: [.72, .4, .22], roof: [.9, .36, .27], roof2: [.66, .22, .19], brick: [.72, .72, .76], grass: [.45, .8, .42], grass2: [.16, .5, .32], red: [.96, .32, .42], white: [.97, .97, .97] };
+    const garden = (around = 16, down = 8) => {
+      const K = COLORS, wall = [...("............".repeat(6) + ".ooo....ooo..ooo.##.ooo..ooo.##.ooo......##..........##..........##.....")].map(c => c === "o" ? K.glass : c === "#" ? K.door : K.wall);
+      const paints = [{ w: 2, h: 2, c: [K.grass, K.grass2, K.grass2, K.grass], m: 0 }, { w: 12, h: 12, c: wall, m: 0 }, { w: 1, h: 2, c: [K.roof, K.roof2], m: 0 }, { w: 1, h: 1, c: [K.brick], m: 0 }, { w: 2, h: 1, c: [K.red, K.white], m: .7 }];
+      const tris = [], g = 2.4, add = (at, u, v, paint, normal) => { const n = unit(cross(minus(at[1], at[0]), minus(at[2], at[0]))); tris.push({ at: at.map(p => [p[0], p[1] + .3, p[2]]), u, v, paint, face: n, normal: normal || [n, n, n] }); };
+      [[[-g, -1, -g], [-g, -1, g], [g, -1, g]], [[-g, -1, -g], [g, -1, g], [g, -1, -g]]].forEach(t => add(t, t.map(p => (p[0] + g) / 1.2), t.map(p => (p[2] + g) / 1.2), 0));
+      HOUSE.triangles.forEach(t => {
+        const p = t.map(i => HOUSE.points[i]), n = unit(cross(minus(p[1], p[0]), minus(p[2], p[0]))), roof = t[0] < 10 && n[1] > .1;
+        add(p.map(q => plus(q, [-.8, 0, .4])), p.map(q => Math.abs(n[0]) > .5 ? (q[2] + .8) / 1.6 : (q[0] + 1) / 2), p.map(q => roof ? 4 * q[1] : (q[1] + 1) / 2), t[0] >= 10 ? 3 : roof ? 2 : 1);
+      });
+      const corner = (i, j) => { const a = 2 * Math.PI * i / around, h = Math.PI * j / down, n = [Math.sin(h) * Math.cos(a), Math.cos(h), Math.sin(h) * Math.sin(a)]; return { n, p: plus([1.25, -.35, -1.05], n, .65), u: 4 * i / around }; };
+      for (let i = 0; i < around; i++) for (let j = 0; j < down; j++) [[[i, j], [i + 1, j + 1], [i, j + 1]], [[i, j], [i + 1, j], [i + 1, j + 1]]].forEach((t, k) => {
+        if (k ? j > 0 : j < down - 1) { const q = t.map(([a, b]) => corner(a, b)); add(q.map(c => c.p), q.map(c => c.u), [0, 0, 0], 4, q.map(c => c.n)); }
+      });
+      return { tris, paints };
+    };
+    const makeTree = tris => {
+      const order = tris.map((_, i) => i), boxes = [], build = (first, last) => {
+        const low = [1 / 0, 1 / 0, 1 / 0], high = [-1 / 0, -1 / 0, -1 / 0], me = boxes.length;
+        for (let k = first; k < last; k++) for (const p of tris[order[k]].at) for (let q = 0; q < 3; q++) { low[q] = Math.min(low[q], p[q]); high[q] = Math.max(high[q], p[q]); }
+        const box = { low, high, first: 0, last: 0, skip: 0 }; boxes.push(box);
+        if (last - first <= 2) { box.first = first; box.last = last; } else {
+          const s = minus(high, low), q = s[0] >= s[1] && s[0] >= s[2] ? 0 : s[1] >= s[2] ? 1 : 2, mid = i => tris[i].at[0][q] + tris[i].at[1][q] + tris[i].at[2][q], half = (first + last) >> 1;
+          order.splice(first, last - first, ...order.slice(first, last).sort((a, b) => mid(a) - mid(b))); build(first, half); build(half, last);
+        }
+        boxes[me].skip = boxes.length;
+      };
+      build(0, tris.length); return { order, boxes };
+    };
+    const meet = (from, dir, t, id, best) => {
+      const [A, B, D] = t.at, x1 = B[0] - A[0], y1 = B[1] - A[1], z1 = B[2] - A[2], x2 = D[0] - A[0], y2 = D[1] - A[1], z2 = D[2] - A[2];
+      const nx = y1 * z2 - z1 * y2, ny = z1 * x2 - x1 * z2, nz = x1 * y2 - y1 * x2, slope = nx * dir[0] + ny * dir[1] + nz * dir[2];
+      if (slope >= 0) return false;
+      const sx = from[0] - A[0], sy = from[1] - A[1], sz = from[2] - A[2], z = -(nx * sx + ny * sy + nz * sz) / slope;
+      if (z <= 0 || z >= best.z) return false;
+      const qx = sy * dir[2] - sz * dir[1], qy = sz * dir[0] - sx * dir[2], qz = sx * dir[1] - sy * dir[0], b = -(x2 * qx + y2 * qy + z2 * qz) / slope, c = (x1 * qx + y1 * qy + z1 * qz) / slope;
+      if (b < 0 || c < 0 || b + c > 1) return false;
+      best.id = id; best.z = z; best.b = b; best.c = c; return true;
+    };
+    const makeStudio = scene => {
+      const { tris, paints } = scene, { order, boxes } = makeTree(tris); let map = null, sun, side, up;
+      const reach = Math.sqrt(Math.max(...tris.flatMap(t => t.at.map(p => dot3(p, p)))));
+      const seen = p => [map.n / 2 * (1 + dot3(p, side) / reach), map.n / 2 * (1 + dot3(p, up) / reach), dot3(p, sun)];
+      const light = (dir, n) => {  // the sun's own depth buffer
+        const key = dir + "|" + n; if (map && map.key === key) return;
+        sun = unit(dir); side = unit(cross(Math.abs(sun[1]) < .9 ? [0, 1, 0] : [1, 0, 0], sun)); up = cross(sun, side); map = { key, n, h: new Float64Array(n * n).fill(-1 / 0) };
+        for (const t of tris) if (dot3(t.face, sun) > 0) {
+          const [a, b, c] = t.at.map(seen), area = edge(a, b, c[0], c[1]), cell = v => Math.floor(clamp(v, 0, n)); if (!area) continue;
+          for (let y = cell(Math.min(a[1], b[1], c[1])); y < cell(Math.max(a[1], b[1], c[1]) + 1); y++) for (let x = cell(Math.min(a[0], b[0], c[0])); x < cell(Math.max(a[0], b[0], c[0]) + 1); x++) {
+            const wa = edge(b, c, x + .5, y + .5) / area, wb = edge(c, a, x + .5, y + .5) / area, wc = edge(a, b, x + .5, y + .5) / area;
+            if (wa >= 0 && wb >= 0 && wc >= 0) map.h[y * n + x] = Math.max(map.h[y * n + x], wa * a[2] + wb * b[2] + wc * c[2]);
+          }
+        }
+      };
+      const trace = (from, dir, any, on, count) => {
+        const best = { id: -1, z: 1 / 0, b: 0, c: 0 }; count.rays++;
+        if (!on.tree) { for (let i = 0; i < tris.length; i++) { count.tests++; if (meet(from, dir, tris[i], i, best) && any) return best; } return best; }
+        const inv = [1 / dir[0], 1 / dir[1], 1 / dir[2]];
+        for (let i = 0; i < boxes.length;) {
+          const box = boxes[i]; let near = 0, far = best.z; count.boxes++;
+          for (let q = 0; q < 3; q++) { const a = (box.low[q] - from[q]) * inv[q], b = (box.high[q] - from[q]) * inv[q]; near = Math.max(near, Math.min(a, b)); far = Math.min(far, Math.max(a, b)); }
+          if (!(near <= far)) { i = box.skip; continue; }
+          for (let k = box.first; k < box.last; k++) { count.tests++; if (meet(from, dir, tris[order[k]], order[k], best) && any) return best; }
+          i++;
+        }
+        return best;
+      };
+      const look = (hit, from, dir, on, bounces, count) => {
+        const t = tris[hit.id], paint = paints[t.paint], w = [1 - hit.b - hit.c, hit.b, hit.c], mixed = k => w[0] * t[k][0] + w[1] * t[k][1] + w[2] * t[k][2];
+        const normal = on.smooth ? unit([0, 1, 2].map(q => w[0] * t.normal[0][q] + w[1] * t.normal[1][q] + w[2] * t.normal[2][q])) : t.face, p = plus(plus(from, dir, hit.z), t.face, .001);
+        let s = Math.max(0, dot3(normal, sun));
+        if (s > 0 && on.shadows === "map") { const q = seen(p), x = clamp(Math.floor(q[0]), 0, map.n - 1), y = clamp(Math.floor(q[1]), 0, map.n - 1); if (map.h[y * map.n + x] > q[2] + on.margin) s = 0; }
+        if (s > 0 && on.shadows === "rays" && trace(p, sun, true, on, count).id >= 0) s = 0;
+        const u = mixed("u"), v = mixed("v"), x = Math.min(Math.floor((u - Math.floor(u)) * paint.w), paint.w - 1), y = Math.min(Math.floor((v - Math.floor(v)) * paint.h), paint.h - 1);
+        const own = { color: on.picture ? paint.c[(paint.h - 1 - y) * paint.w + x] : paint.c[0], light: .1 + .9 * s, id: hit.id };
+        if (!paint.m || bounces <= 0) return own;
+        const away = plus(dir, normal, -2 * dot3(dir, normal)), next = trace(p, away, false, on, count), other = next.id < 0 ? { color: [.45, .62, .9], light: .3 } : look(next, p, away, on, bounces - 1, count);
+        return { color: own.color.map((c, q) => c + paint.m * (other.color[q] - c)), light: own.light + paint.m * (other.light - own.light), id: hit.id };
+      };
+      const back = (p, v) => { const c = Math.cos(v.yaw), s = Math.sin(v.yaw), C = Math.cos(v.pitch), S = Math.sin(v.pitch), z = C * p[2] - S * p[1]; return [c * p[0] - s * z, C * p[1] + S * p[2], c * z + s * p[0]]; };
+      const draw = (v, W, H, on) => {
+        light(v.sun, on.map || 256); const count = { rays: 0, tests: 0, boxes: 0 }, hits = new Array(W * H).fill(null), eye = back([0, 0, -v.distance], v), ray = (x, y) => back([(x + .5 - W / 2) / (v.zoom * H), (H / 2 - y - .5) / (v.zoom * H / 2), 1], v);
+        if (on.trace) { for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const h = trace(eye, ray(x, y), false, on, count); if (h.id >= 0) hits[y * W + x] = h; } }
+        else tris.forEach((t, id) => {
+          const p = t.at.map((q, k) => [...place(q, v), +(k === 1), +(k === 2)]); if (dot3(cross(minus(p[1], p[0]), minus(p[2], p[0])), p[0]) >= 0) return;
+          const cut = clipNear(p).map(q => [W / 2 + v.zoom * q[0] / q[2] * H, H / 2 - v.zoom * q[1] / q[2] * H / 2, 1 / q[2], q[3], q[4]]);
+          for (let k = 2; k < cut.length; k++) {
+            const [a, b, c] = [cut[0], cut[k - 1], cut[k]], area = edge(a, b, c[0], c[1]), cell = (q, n) => Math.floor(clamp(q, 0, n)); if (!(area > 0)) continue;
+            for (let y = cell(Math.min(a[1], b[1], c[1]), H); y < cell(Math.max(a[1], b[1], c[1]) + 1, H); y++) for (let x = cell(Math.min(a[0], b[0], c[0]), W); x < cell(Math.max(a[0], b[0], c[0]) + 1, W); x++) {
+              const wa = edge(b, c, x + .5, y + .5) / area, wb = edge(c, a, x + .5, y + .5) / area, wc = edge(a, b, x + .5, y + .5) / area; if (wa < 0 || wb < 0 || wc < 0) continue;
+              const q = wa * a[2] + wb * b[2] + wc * c[2], h = hits[y * W + x]; if (h && q * h.z <= 1) continue;
+              // `correct` off: blend the weights straight on the screen, which is wrong.
+              const m = k => on.correct ? (wa * a[k] * a[2] + wb * b[k] * b[2] + wc * c[k] * c[2]) / q : wa * a[k] + wb * b[k] + wc * c[k];
+              hits[y * W + x] = { id, z: 1 / q, b: m(3), c: m(4) };
+            }
+          }
+        });
+        const looks = hits.map((h, i) => h && look(h, eye, ray(i % W, Math.floor(i / W)), on, on.bounces, count));
+        return { looks, count };
+      };
+      return { draw, tris, trace };
+    };
+    const FULL = { trace: false, tree: true, smooth: true, picture: true, correct: true, shadows: "map", margin: .06, bounces: 0, map: 256 };
     """
 
 
@@ -447,6 +556,146 @@ class Waste(anywidget.AnyWidget):
     _css = BASE_CSS
 
 
+@app.class_definition(hide_code=True)
+class Studio(anywidget.AnyWidget):
+    """The coloured scene: paint it, cast shadows, or trace rays."""
+
+    _esm = (
+        BASE
+        + STUDIO_JS
+        + r"""
+    function render({ model, el }) {
+      const mode = model.get("mode"), root = document.createElement("div"), bar = document.createElement("div"), bar2 = document.createElement("div"), can = document.createElement("canvas"), say = document.createElement("div");
+      root.className = "bd st-" + mode; bar.className = bar2.className = "bar"; say.className = "say"; can.setAttribute("role", "img"); can.setAttribute("aria-label", "a house and a ball on a lawn, drawn with coloured letters");
+      root.append(bar, can, bar2, say); el.append(root);
+      const W = 92, H = 33, cw = 7.2, ch = 14.4, dpr = 2; can.width = W * cw * dpr; can.height = H * ch * dpr; can.style.cssText = `width:${W * cw}px;max-width:100%;border-radius:8px;cursor:grab;touch-action:pan-y;display:block`;
+      const g = can.getContext("2d"), studio = makeStudio(garden()), v = { yaw: .5, pitch: -.42, distance: 6.1, zoom: 1.8, sun: [-.5, .8, -.6] }, group = [];
+      let dead = false, spin = false, step = mode === "paint" ? 3 : mode === "shadow" ? "map" : "rays", azimuth = -.69, margin = .06, size = 256, bounces = 1, tree = true, correct = true, waiting = false;
+      const PAINT = [["1 Letters", "Section 4's engine: only the light. House, lawn and ball are hard to tell apart."], ["2 Colour", "One colour per surface. The letter still says how bright it is, the colour says what it is."],
+        ["3 Pictures", "Each corner knows its place on a small picture; the weights find the place for every cell. Look at the ball: it is still made of flat pieces."], ["4 Smooth", "The weights now blend the corners' normals too, so light changes gradually. The ball looks round, though its triangles are the same (check its outline)."]];
+      const pick = (k, name) => { const b = button(name, () => { step = k; draw(); }); b.k = k; group.push(b); return b; }, sunAt = a => { azimuth = a; v.sun = [Math.sin(a) * .78, .8, -Math.cos(a) * .78]; };
+      const wrong = button("Forget depth when blending", () => { correct = !correct; draw(); }), boxes = button("Boxes in boxes", () => { tree = !tree; draw(); });
+      const sunR = range("sun from", -3.1, 3.1, .05, azimuth, a => { sunAt(a); draw(); }), marginR = range("margin", 0, .4, .01, margin, a => { margin = a; draw(); }), sizeR = range("map size", 4, 8, 1, 8, a => { size = 2 ** a; draw(); }), mirror = button("Mirror ball", () => { bounces = 1 - bounces; draw(); });
+      const yaw = range("turn", 0, 6.28, .02, v.yaw, a => { v.yaw = a; draw(); }), go = button("Spin", () => { spin = !spin; go.setAttribute("aria-pressed", spin); if (spin) tick(); });
+      if (mode === "paint") bar.append(...PAINT.map(([n], i) => pick(i, n)), wrong);
+      if (mode === "shadow") bar.append(pick("none", "No shadows"), pick("map", "Sun's map"), pick("rays", "Ask with a ray"));
+      if (mode === "rays") bar.append(pick("fill", "Fill triangles"), pick("rays", "Trace rays"), boxes, mirror);
+      bar2.append(yaw.row, ...(mode === "shadow" ? [sunR.row, marginR.row, sizeR.row] : mode === "rays" ? [sunR.row] : []), go);
+      const tick = () => { if (!spin || dead) return; v.yaw = (v.yaw + .03) % 6.283; paint(); setTimeout(() => requestAnimationFrame(tick), 40); };
+      let grab = null;
+      can.addEventListener("pointerdown", e => { grab = [e.clientX, e.clientY, v.yaw, v.pitch]; can.setPointerCapture(e.pointerId); });
+      can.addEventListener("pointermove", e => { if (!grab) return; v.yaw = ((grab[2] - (e.clientX - grab[0]) / 110) % 6.283 + 6.283) % 6.283; v.pitch = clamp(grab[3] - (e.clientY - grab[1]) / 110, -1.5, -.05); draw(); });
+      ["pointerup", "pointercancel"].forEach(n => can.addEventListener(n, () => { grab = null; }));
+      const draw = () => { if (waiting) return; waiting = true; requestAnimationFrame(() => { waiting = false; if (!dead) paint(); }); };
+      const paint = () => {
+        const on = mode === "paint" ? { shadows: "none", picture: step >= 2, smooth: step >= 3, correct } : mode === "shadow" ? { shadows: step, margin, map: size } : step === "fill" ? { shadows: "map" } : { trace: true, shadows: "rays", bounces, tree };
+        const { looks, count } = studio.draw(v, W, H, { ...FULL, ...on });
+        g.setTransform(dpr, 0, 0, dpr, 0, 0); g.fillStyle = "#14181d"; g.fillRect(0, 0, W * cw, H * ch); g.font = 'bold 12.5px "DejaVu Sans Mono", Menlo, Consolas, monospace'; g.textAlign = "center"; g.textBaseline = "middle";
+        looks.forEach((l, i) => { if (!l) return; g.fillStyle = mode === "paint" && step === 0 ? "#e8edf2" : `rgb(${l.color.map(c => Math.round(255 * clamp(c, 0, 1)))})`; g.fillText(RAMP[clamp(Math.floor(l.light * 9), 0, 8)], (i % W + .5) * cw, (Math.floor(i / W) + .5) * ch); });
+        group.forEach(b => b.setAttribute("aria-pressed", b.k === step)); wrong.setAttribute("aria-pressed", !correct); boxes.setAttribute("aria-pressed", tree); mirror.setAttribute("aria-pressed", !!bounces);
+        yaw.input.value = v.yaw; yaw.out.textContent = Math.round(v.yaw * 57.3) + "°"; sunR.out.textContent = Math.round(azimuth * 57.3) + "°"; marginR.out.textContent = margin.toFixed(2); sizeR.out.textContent = `${size}²`;
+        const n = x => x.toLocaleString("en-US");
+        if (mode === "paint") say.textContent = !correct ? (step < 2 ? "Nothing to see yet: go to “3 Pictures”." : "Wrong on purpose: the weights are blended straight across the screen. The squares of the lawn bend along the seam between its two triangles. Turn it.") : PAINT[step][1];
+        if (mode === "shadow") say.textContent = step === "none" ? "Every surface that faces the sun is bright, even behind the house. The ball seems to float." : step === "rays" ? "One ray from every visible point to the sun. Exact, but each ray has to search the scene." : margin < .02 ? "No margin: surfaces throw shadows on themselves, in stripes. This is called shadow acne." : margin > .2 ? "Too much margin: shadows start too far from the things that cast them, and thin ones disappear." : size < 64 ? "A coarse map: each of its cells covers many letters, so edges are blocky. And the ground shades itself again: larger cells need a larger margin." : "The sun's depth buffer decides. Pull the margin to 0, or make the map coarse, to see what can go wrong.";
+        if (mode === "rays") say.textContent = step === "fill" ? "Filling triangles, with the sun's map for shadows. It looks almost the same, but the ball can't mirror anything: filling only knows what the eye sees." : `${n(count.rays)} rays, ${n(count.tests)} triangle tests: ${(count.tests / count.rays).toFixed(1)} per ray, of ${studio.tris.length} triangles.` + (!tree ? " Without the boxes every ray tries nearly every triangle. The picture is the same." : bounces ? " Look for the lawn, the house and the sky in the ball." : " No mirror: the ball is just painted.");
+      };
+      paint(); return () => { dead = true; };
+    }
+    export default { render };
+    """
+    )
+    _css = BASE_CSS
+    mode = traitlets.Unicode("paint").tag(sync=True)
+
+
+@app.class_definition(hide_code=True)
+class SunMapSide(anywidget.AnyWidget):
+    """From the side: the sun's depth buffer, and the shadows it decides."""
+
+    _esm = (
+        BASE
+        + r"""
+    function render({ model, el }) {
+      const { bar, say, svg, art } = shell(el, "0 0 740 340", "en-map"), X = x => 370 + 72 * x, Y = y => 300 - 72 * y, N = 26, R = 4.4;
+      const walls = [[-5, 0, 5, 0], [-1.7, 0, -1.7, 1.5], [-1.7, 1.5, -.6, 1.5], [-.6, 1.5, -.6, 0], [1.6, 0, 1.6, .7], [1.6, .7, 2.1, .7], [2.1, .7, 2.1, 0]];
+      let angle = 38, margin = .3, spot = .55;
+      const m = range("margin", 0, .8, .02, margin, v => { margin = v; draw(); }), grip = make("circle", { r: 13, class: "handle", fill: C.light, tabindex: 0, role: "slider", "aria-label": "the sun" }), dot = make("circle", { r: 8, class: "handle", fill: C.object, tabindex: 0, role: "slider", "aria-label": "the point on the ground" });
+      bar.append(m.row); svg.append(grip, dot);
+      const setSun = a => { angle = clamp(a, -65, 65); draw(); }, setSpot = x => { spot = clamp(x, -4.6, 4.6); if (spot > -1.75 && spot < -.55) spot = spot < -1.15 ? -1.75 : -.55; if (spot > 1.55 && spot < 2.15) spot = spot < 1.85 ? 1.55 : 2.15; draw(); };
+      follow(svg, grip, (x, y) => setSun(Math.atan2(x - 370, 300 - y) * 57.2958)); arrows(grip, a => setSun(angle + 2 * a)); follow(svg, dot, x => setSpot((x - 370) / 72)); arrows(dot, a => setSpot(spot + a / 10));
+      const draw = () => {
+        const a = angle / 57.2958, sun = [Math.sin(a), Math.cos(a)], side = [Math.cos(a), -Math.sin(a)], out = [], line = (p, q, stroke, more = {}) => out.push(make("line", { x1: X(p[0]), y1: Y(p[1]), x2: X(q[0]), y2: Y(q[1]), stroke, "stroke-width": 2, ...more }));
+        // Highest thing on the line s * side + h * sun.
+        const top = s => { let best = -1 / 0; for (const [x1, y1, x2, y2] of walls) { const s1 = x1 * side[0] + y1 * side[1], s2 = x2 * side[0] + y2 * side[1]; if (Math.abs(s2 - s1) < 1e-9) continue; const t = (s - s1) / (s2 - s1); if (t >= 0 && t <= 1) best = Math.max(best, (x1 + t * (x2 - x1)) * sun[0] + (y1 + t * (y2 - y1)) * sun[1]); } return best; };
+        const w = 2 * R / N, cells = Array.from({ length: N }, (_, i) => top(-R + (i + .5) * w)), index = s => clamp(Math.floor((s + R) / w), 0, N - 1), at = (s, h) => [s * side[0] + h * sun[0], s * side[1] + h * sun[1]];
+        const test = (x, y) => { const s = x * side[0] + y * side[1], h = x * sun[0] + y * sun[1]; return [cells[index(s)] > h + margin, top(s) > h + 1e-6, s, h]; };
+        out.push(make("rect", { x: 0, y: 300, width: 740, height: 40, fill: C.grey, "fill-opacity": .15 }));
+        [[-1.7, 1.5, 1.1, 1.5], [1.6, .7, .5, .7]].forEach(([x, y, b, h]) => out.push(make("rect", { x: X(x), y: Y(y), width: 72 * b, height: 72 * h, fill: C.object, "fill-opacity": .25, stroke: C.object })));
+        const far = 3.55; cells.forEach((h, i) => { const s = -R + (i + .5) * w, p = at(s - w / 2 + .02, far), q = at(s + w / 2 - .02, far), e = at(s, h); line(p, q, C.light, { "stroke-width": 7 }); if (h > -1 / 0) { line(at(s, far), e, C.light, { "stroke-width": 1, "stroke-opacity": .35 }); out.push(make("circle", { cx: X(e[0]), cy: Y(e[1]), r: 2.6, fill: C.light })); } });
+        let wrong = 0, n = 0;
+        for (let x = -4.95; x < 5; x += .1) { if ((x > -1.7 && x < -.6) || (x > 1.6 && x < 2.1)) continue; const [dark, truth] = test(x, 0); n++; wrong += dark !== truth; out.push(make("rect", { x: X(x - .05), y: 302, width: 7.4, height: 12, fill: dark ? "#14181d" : "#f6c667", stroke: C.grey, "stroke-width": .5 })); if (dark !== truth) out.push(make("rect", { x: X(x - .05), y: 318, width: 7.4, height: 5, fill: C.bad })); }
+        const [dark, truth, s, h] = test(spot, 0), i = index(s), stored = cells[i], e = at(s, h), t = at(-R + (i + .5) * w, stored);
+        line(e, at(s, far), dark ? C.bad : C.object, { "stroke-dasharray": "5 4" }); out.push(make("circle", { cx: X(t[0]), cy: Y(t[1]), r: 6, fill: "none", stroke: C.light, "stroke-width": 3 }));
+        const g = at(0, 3.9); grip.setAttribute("cx", clamp(X(g[0]), 16, 724)); grip.setAttribute("cy", Math.max(16, Y(g[1]))); dot.setAttribute("cx", X(spot)); dot.setAttribute("cy", 300);
+        art.replaceChildren(...out); m.out.textContent = margin.toFixed(2);
+        say.textContent = `Height towards the sun: the map stores ${stored.toFixed(2)}, the blue point has ${h.toFixed(2)}. ` + (dark ? "Something is higher by more than the margin: shadow." : "Nothing is higher by more than the margin: light.") + (wrong ? ` The strip has ${wrong} wrong pieces, marked red.` : " The whole strip is right.") + (margin < .05 ? " Without a margin the ground shades itself." : "");
+      };
+      draw();
+    }
+    export default { render };
+    """
+    )
+    _css = BASE_CSS
+
+
+@app.class_definition(hide_code=True)
+class RayPath(anywidget.AnyWidget):
+    """From the side: one ray per cell, its question to the sun, and its bounces."""
+
+    _esm = (
+        BASE
+        + r"""
+    function render({ model, el }) {
+      const { bar, say, svg, art } = shell(el, "0 0 740 330", "en-path"), X = x => 60 + 72 * x, Y = y => 285 - 72 * y, eye = [0, 2], N = 12, ball = [3.7, .8, .8], sunAt = [2.3, 3.6];
+      const boxes = [[6.7, 0, 8, 2.1]]; let cell = 5, bounces = 2;
+      const b = range("mirror bounces", 0, 3, 1, bounces, v => { bounces = v; draw(); }); bar.append(b.row);
+      const grip = make("rect", { width: 14, height: 15, class: "handle", fill: C.eye, tabindex: 0, role: "slider", "aria-label": "the cell to look through" }); svg.append(grip);
+      const top = 3.05, tall = .2, set = c => { cell = clamp(c, 0, N - 1); draw(); };
+      follow(svg, grip, (x, y) => set(Math.floor((top - (285 - y) / 72) / tall))); arrows(grip, (p, q) => set(cell - q));
+      const lines = [[0, 0, 9.4, 0, [0, 1], "lawn"], [6.7, 0, 6.7, 2.1, [-1, 0], "wall"], [6.7, 2.1, 8, 2.1, [0, 1], "roof"]];
+      const cast = (p, d) => {
+        let best = { t: 1 / 0 };
+        for (const [x1, y1, x2, y2, n, name] of lines) { const k = d[0] * n[0] + d[1] * n[1]; if (k >= 0) continue; const t = ((x1 - p[0]) * n[0] + (y1 - p[1]) * n[1]) / k, x = p[0] + t * d[0], y = p[1] + t * d[1]; if (t > 1e-6 && t < best.t && x >= x1 - 1e-9 && x <= x2 + 1e-9 && y >= y1 - 1e-9 && y <= y2 + 1e-9) best = { t, at: [x, y], n, name }; }
+        const o = [p[0] - ball[0], p[1] - ball[1]], q = o[0] * d[0] + o[1] * d[1], r = q * q - (o[0] ** 2 + o[1] ** 2 - ball[2] ** 2), t = -q - Math.sqrt(r); if (r > 0 && t > 1e-6 && t < best.t) { const at = [p[0] + t * d[0], p[1] + t * d[1]]; best = { t, at, n: [(at[0] - ball[0]) / ball[2], (at[1] - ball[1]) / ball[2]], name: "ball" }; }
+        return best;
+      };
+      const draw = () => {
+        const out = [], line = (p, q, stroke, more = {}) => out.push(make("line", { x1: X(p[0]), y1: Y(p[1]), x2: X(q[0]), y2: Y(q[1]), stroke, "stroke-width": 2.5, ...more })), story = [];
+        out.push(make("rect", { x: 0, y: 285, width: 740, height: 45, fill: C.other, "fill-opacity": .25 }), make("circle", { cx: X(ball[0]), cy: Y(ball[1]), r: 72 * ball[2], fill: C.object, "fill-opacity": .18, stroke: C.object, "stroke-width": 2 }), make("text", { x: X(3.7), y: Y(.75), "text-anchor": "middle" }, "mirror ball"));
+        boxes.forEach(([x1, y1, x2, y2]) => out.push(make("rect", { x: X(x1), y: Y(y2), width: 72 * (x2 - x1), height: 72 * (y2 - y1), fill: C.object, "fill-opacity": .3, stroke: C.object, "stroke-width": 2 }), make("text", { x: X((x1 + x2) / 2), y: Y(1), "text-anchor": "middle" }, "mirror wall")));
+        out.push(make("circle", { cx: X(sunAt[0]), cy: Y(sunAt[1]), r: 13, fill: C.light }), make("circle", { cx: X(0), cy: Y(2), r: 8, fill: C.eye }), make("text", { x: X(0), y: Y(2) + 24, "text-anchor": "middle" }, "eye"));
+        for (let i = 0; i < N; i++) out.push(make("rect", { x: X(1) - 7, y: Y(top - i * tall), width: 14, height: 72 * tall, fill: C.grey, "fill-opacity": .15, stroke: C.grey, "stroke-width": .7 }));
+        grip.setAttribute("x", X(1) - 7); grip.setAttribute("y", Y(top - cell * tall));
+        let p = eye, d = [1, top - (cell + .5) * tall - eye[1]], len = Math.hypot(...d); d = d.map(q => q / len); let rays = 0;
+        for (let k = 0; k <= bounces; k++) {
+          const hit = cast(p, d); rays++; if (hit.t === 1 / 0) { line(p, [p[0] + 12 * d[0], p[1] + 12 * d[1]], C.eye, k ? { "stroke-dasharray": "7 4" } : {}); story.push("sky"); break; }
+          line(p, hit.at, C.eye, k ? { "stroke-dasharray": "7 4" } : {}); out.push(make("circle", { cx: X(hit.at[0]), cy: Y(hit.at[1]), r: 5, fill: C.eye }));
+          const from = [hit.at[0] + .001 * hit.n[0], hit.at[1] + .001 * hit.n[1]], to = [sunAt[0] - from[0], sunAt[1] - from[1]], far = Math.hypot(...to), s = to.map(q => q / far), facing = s[0] * hit.n[0] + s[1] * hit.n[1] > 0;
+          let lit = false; if (facing) { const stop = cast(from, s); rays++; lit = stop.t > far; line(hit.at, lit ? sunAt : stop.at, lit ? C.light : C.bad, { "stroke-width": 1.8, "stroke-dasharray": "2 4" }); }
+          story.push(`${hit.name} (${lit ? "in the light" : facing ? "in shadow" : "turned away from the sun"})`);
+          if (hit.name === "lawn" || hit.name === "roof") break; const q = 2 * (d[0] * hit.n[0] + d[1] * hit.n[1]); p = from; d = [d[0] - q * hit.n[0], d[1] - q * hit.n[1]];
+        }
+        art.replaceChildren(...out); b.out.textContent = bounces;
+        say.textContent = `This cell sees: ${story.join(" → ")}. That took ${rays} ray${rays > 1 ? "s" : ""}.`;
+      };
+      draw();
+    }
+    export default { render };
+    """
+    )
+    _css = BASE_CSS
+
+
 @app.function(hide_code=True)
 def proof(steps, height=205):
     """A derivation to step through."""
@@ -487,6 +736,22 @@ def run_reader_code(source, name, calls, limit=20000):
         sys.settrace(previous)
 
 
+@app.function(hide_code=True)
+def cpp_part(code, *names):
+    """Whole functions of a C++ file, found by a piece of their first line, with their comments."""
+    lines, parts = code.split("\n"), []
+    for name in names:
+        at = next(i for i, line in enumerate(lines) if name in line)
+        indent = lines[at][: len(lines[at]) - len(lines[at].lstrip())]
+        stop = next(
+            i for i in range(at, len(lines)) if lines[i] in (indent + "}", indent + "};") or (i == at and lines[i].endswith("}"))
+        )
+        while lines[at - 1].strip().startswith("//"):
+            at -= 1
+        parts.append(dedent("\n".join(lines[at : stop + 1])))
+    return "```cpp\n" + "\n\n".join(parts) + "\n```"
+
+
 @app.cell(hide_code=True)
 def _():
     mo.md(r"""
@@ -500,13 +765,23 @@ def _():
 
 @app.cell(hide_code=True)
 def _():
-    mo.mermaid("""
+    mo.vstack(
+        [
+            mo.mermaid("""
     graph LR
         A["1. Flatten<br/>the world"] -->|"corners have landed,<br/>now the space between"| B["2. Fill<br/>triangles"]
         B -->|"two triangles<br/>want one cell"| C["3. Who is<br/>in front?"]
         C -->|"the winner<br/>needs a letter"| D["4. Light<br/>to letters"]
         D -->|"it works: now<br/>count the waste"| E["5. Make<br/>it fast"]
-    """)
+    """),
+            mo.mermaid("""
+    graph LR
+        E["5. Make<br/>it fast"] -->|"time to spare:<br/>spend it on looks"| F["6. Paint it"]
+        F -->|"bright, but nothing<br/>blocks the sun"| G["7. Shadows"]
+        G -->|"a ray to the sun:<br/>why not from the eye?"| H["8. Trace<br/>rays"]
+    """),
+        ]
+    )
     return
 
 
@@ -848,8 +1123,7 @@ def _():
                 ]
             ),
             "What is simplified": mo.md("""
-            One sun, dull surfaces and one letter per triangle. The constant 0.1 stands for light that bounces around the scene. Shadows, mirrors and shiny spots are missing: they need to know about *other*
-            surfaces or the direction to the eye. The sun is fixed to the camera, so the house changes its letters as it turns.
+            One sun, dull surfaces and one letter per triangle. The constant 0.1 stands for light that bounces around the scene. Shadows and mirrors need to know about *other* surfaces: sections 7 and 8 add them. Shiny spots are left out. The sun is fixed to the camera, so the house changes its letters as it turns.
             """),
         }
     )
@@ -876,7 +1150,7 @@ def _(detail):
     _w, _h, _bytes = detail.value
     mo.vstack(
         [
-            mo.md("### What do letters make simpler?"),
+            mo.md("### What do letters make simpler?\nOur engine so far, next to one that fills a screen."),
             detail,
             mo.hstack(
                 [
@@ -910,9 +1184,10 @@ def _(detail):
             | fill triangles | must give every pixel on a shared edge to exactly one triangle | **simpler**: drawing it twice does no harm, nothing is transparent |
             | depth buffer | the same | **the same** |
             | light | computed for every pixel | **simpler**: once per triangle, there are only 9 letters |
-            | textures (pictures on surfaces) | blend, filter, correct for depth | **gone**: a cell is too coarse to show them |
+            | pictures on surfaces | blend, filter, correct for depth | **optional**: only large patterns survive (section 6) |
             | smooth edges | several samples per pixel | **gone** here |
-            | transparency, shadows, reflections | extra passes over the scene | **gone** here |
+            | shadows, reflections | extra passes over the scene, or rays | **the same**, for far fewer cells (sections 7 and 8) |
+            | transparency | sort, then blend | **gone** here |
             | show the picture | swap buffers in step with the display | **simpler**: one string, one write |
             | *new:* cell shape | pixels are square | letters are twice as tall as wide |
             | *new:* choosing letters | a pixel just takes a number | a sorted list of letters |
@@ -1169,7 +1444,566 @@ def _():
         }
     }
     """).strip()
-    return CPP, DEMO
+    STUDIO = dedent(r"""
+    // studio.hpp: colour, pictures, smooth shading, shadows and ray tracing, on top of ascii3d.hpp
+    #pragma once
+
+    #include <cstdio>
+    #include <limits>
+    #include <numeric>
+
+    #include "ascii3d.hpp"
+
+    namespace ascii3d {
+
+    struct Color {
+        float r = 1, g = 1, b = 1;
+    };  // each from 0 to 1
+
+    inline Color mix(Color a, Color b, float t) {
+        return {a.r + t * (b.r - a.r), a.g + t * (b.g - a.g), a.b + t * (b.b - a.b)};
+    }
+
+    // A small picture to put on surfaces. Outside 0..1 it repeats. v = 0 is the bottom row.
+    struct Picture {
+        int width = 1, height = 1;
+        std::vector<Color> colors{Color{}};
+
+        Color at(float u, float v) const {
+            const int x = std::min(static_cast<int>((u - std::floor(u)) * width), width - 1);
+            const int y = std::min(static_cast<int>((v - std::floor(v)) * height), height - 1);
+            return colors[static_cast<std::size_t>(height - 1 - y) * width + x];
+        }
+    };
+
+    struct Paint {
+        Picture picture;
+        float mirror = 0;
+    };  // mirror: the share of light that bounces on
+
+    struct Triangle {
+        Vec3 at[3], normal[3];  // a normal per corner, for smooth shading
+        float u[3], v[3];       // where each corner sits on the picture
+        int paint = 0;
+    };
+
+    struct Scene {
+        std::vector<Triangle> triangles;
+        std::vector<Paint> paints;
+        Vec3 to_sun = {-0.5f, 0.8f, -0.6f};
+    };
+
+    // What the eye sees in one cell. b and c are the weights of corners B and C; A has the rest.
+    struct Hit {
+        int triangle = -1;
+        float z = 0, b = 0, c = 0;
+    };
+
+    inline Vec3 blend(const Vec3 (&v)[3], float b, float c) {
+        return (1 - b - c) * v[0] + b * v[1] + c * v[2];
+    }
+    inline Vec3 face(const Triangle& t) {
+        return normalize(cross(t.at[1] - t.at[0], t.at[2] - t.at[0]));
+    }
+
+    // Where does a ray meet a triangle? Keeps the hit if it is nearer than the best one so far.
+    inline bool meet(Vec3 from, Vec3 dir, const Triangle& t, int id, Hit& best) {
+        const Vec3 e1 = t.at[1] - t.at[0], e2 = t.at[2] - t.at[0], n = cross(e1, e2),
+                   s = from - t.at[0];
+        const float slope = dot(n, dir);
+        if (slope >= 0) return false;  // we see its back, or fly along it
+        const float z = -dot(n, s) / slope;
+        if (z <= 0 || z >= best.z) return false;
+        const Vec3 q = cross(s, dir);
+        const float b = -dot(e2, q) / slope, c = dot(e1, q) / slope;
+        if (b < 0 || c < 0 || b + c > 1) return false;
+        best = {id, z, b, c};
+        return true;
+    }
+
+    // Boxes in boxes: a ray that misses a box skips everything inside it.
+    class Tree {
+    public:
+        explicit Tree(const std::vector<Triangle>& triangles)
+            : triangles_(triangles), order_(triangles.size()) {
+            std::iota(order_.begin(), order_.end(), 0);
+            if (!order_.empty()) build(0, static_cast<int>(order_.size()));
+        }
+
+        // The nearest hit, or with `any` just the first one found (enough for a shadow).
+        Hit trace(Vec3 from, Vec3 dir, bool any = false) const {
+            Hit best{-1, std::numeric_limits<float>::infinity()};
+            const Vec3 inv = {1 / dir.x, 1 / dir.y, 1 / dir.z};
+            for (int i = 0; i < static_cast<int>(boxes_.size());) {
+                const Box& box = boxes_[i];
+                if (!crosses(box, from, inv, best.z)) {
+                    i = box.skip;
+                    continue;
+                }
+                for (int k = box.first; k < box.last; ++k)
+                    if (meet(from, dir, triangles_[order_[k]], order_[k], best) && any) return best;
+                ++i;
+            }
+            return best;
+        }
+
+    private:
+        struct Box {
+            Vec3 low, high;
+            int first = 0, last = 0, skip = 0;
+        };  // skip: the next box outside this one
+
+        static bool crosses(const Box& box, Vec3 from, Vec3 inv, float far) {
+            float near = 0;
+            const auto clip = [&](float low, float high, float start, float inverse) {
+                const float a = (low - start) * inverse, b = (high - start) * inverse;
+                near = std::max(near, std::min(a, b));
+                far = std::min(far, std::max(a, b));
+            };
+            clip(box.low.x, box.high.x, from.x, inv.x);
+            clip(box.low.y, box.high.y, from.y, inv.y);
+            clip(box.low.z, box.high.z, from.z, inv.z);
+            return near <= far;
+        }
+
+        void build(int first, int last) {
+            const float inf = std::numeric_limits<float>::infinity();
+            Box box{{inf, inf, inf}, {-inf, -inf, -inf}};
+            for (int k = first; k < last; ++k)
+                for (const Vec3 p : triangles_[order_[k]].at) {
+                    box.low = {std::min(box.low.x, p.x), std::min(box.low.y, p.y),
+                               std::min(box.low.z, p.z)};
+                    box.high = {std::max(box.high.x, p.x), std::max(box.high.y, p.y),
+                                std::max(box.high.z, p.z)};
+                }
+            const std::size_t me = boxes_.size();
+            boxes_.push_back(box);
+            if (last - first <= 2) {
+                boxes_[me].first = first;
+                boxes_[me].last = last;
+            } else {  // halve the triangles along the longest side
+                const Vec3 size = box.high - box.low;
+                const auto axis = size.x >= size.y && size.x >= size.z ? &Vec3::x
+                                  : size.y >= size.z                   ? &Vec3::y
+                                                                       : &Vec3::z;
+                const auto middle = [&](int t) {
+                    const auto& p = triangles_[t].at;
+                    return p[0].*axis + p[1].*axis + p[2].*axis;
+                };
+                const int half = (first + last) / 2;
+                std::nth_element(order_.begin() + first, order_.begin() + half, order_.begin() + last,
+                                 [&](int s, int t) { return middle(s) < middle(t); });
+                build(first, half);
+                build(half, last);
+            }
+            boxes_[me].skip = static_cast<int>(boxes_.size());
+        }
+
+        const std::vector<Triangle>& triangles_;
+        std::vector<int> order_;
+        std::vector<Box> boxes_;
+    };
+
+    // The sun's own depth buffer: for each place it looks at, how high is the first thing it meets?
+    class SunMap {
+    public:
+        SunMap(const Scene& scene, int size)
+            : size_(size),
+              sun_(normalize(scene.to_sun)),
+              right_(normalize(cross(std::abs(sun_.y) < 0.9f ? Vec3{0, 1, 0} : Vec3{1, 0, 0}, sun_))),
+              up_(cross(sun_, right_)),
+              height_(static_cast<std::size_t>(size) * size, -std::numeric_limits<float>::infinity()) {
+            for (const Triangle& t : scene.triangles)
+                for (const Vec3 p : t.at) reach_ = std::max(reach_, std::sqrt(dot(p, p)));
+            for (const Triangle& t : scene.triangles)
+                if (dot(face(t), sun_) > 0) fill(look(t.at[0]), look(t.at[1]), look(t.at[2]));
+        }
+
+        // Is something else between p and the sun? The margin forgives the map's coarse cells.
+        bool hides(Vec3 p, float margin) const {
+            const Vec3 q = look(p);
+            const int x = std::clamp(static_cast<int>(q.x), 0, size_ - 1),
+                      y = std::clamp(static_cast<int>(q.y), 0, size_ - 1);
+            return height_[static_cast<std::size_t>(y) * size_ + x] > q.z + margin;
+        }
+
+    private:
+        // Seen from the sun: map column, map row, height. No dividing: the sun is far away.
+        Vec3 look(Vec3 p) const {
+            const float scale = 0.5f * size_ / reach_;
+            return {0.5f * size_ + scale * dot(p, right_), 0.5f * size_ + scale * dot(p, up_),
+                    dot(p, sun_)};
+        }
+
+        void fill(Vec3 a, Vec3 b, Vec3 c) {
+            const auto edge = [](Vec3 p, Vec3 q, float x, float y) {
+                return (q.x - p.x) * (y - p.y) - (q.y - p.y) * (x - p.x);
+            };
+            const float area = edge(a, b, c.x, c.y);
+            if (area == 0) return;
+            const auto cell = [&](float v) {
+                return static_cast<int>(std::clamp(v, 0.0f, static_cast<float>(size_)));
+            };
+            for (int y = cell(std::min({a.y, b.y, c.y})); y < cell(std::max({a.y, b.y, c.y}) + 1); ++y)
+                for (int x = cell(std::min({a.x, b.x, c.x})); x < cell(std::max({a.x, b.x, c.x}) + 1);
+                     ++x) {
+                    const float px = x + 0.5f, py = y + 0.5f;
+                    const float wa = edge(b, c, px, py) / area, wb = edge(c, a, px, py) / area,
+                                wc = edge(a, b, px, py) / area;
+                    if (wa < 0 || wb < 0 || wc < 0) continue;
+                    float& highest = height_[static_cast<std::size_t>(y) * size_ + x];
+                    highest = std::max(highest, wa * a.z + wb * b.z + wc * c.z);
+                }
+        }
+
+        int size_;
+        Vec3 sun_, right_, up_;
+        float reach_ = 1e-6f;
+        std::vector<float> height_;
+    };
+
+    enum class Method { Fill, Trace };  // for each triangle its cells, or for each cell its triangle
+    enum class Shadows { None, Map, Rays };
+
+    struct Style {
+        Method method = Method::Fill;
+        Shadows shadows = Shadows::Map;
+        bool smooth = true;
+        int bounces = 0;       // how often light may bounce between mirrors
+        float margin = 0.06f;  // for the sun's map
+    };
+
+    // Draws one scene from any side. The tree and the sun's map are built once.
+    class Studio {
+    public:
+        Studio(Scene scene, int width, int height, int map_size = 256)
+            : scene_(std::move(scene)),
+              sun_(normalize(scene_.to_sun)),
+              tree_(scene_.triangles),
+              map_(scene_, map_size),
+              width_(std::max(width, 1)),
+              height_(std::max(height, 1)),
+              hits_(static_cast<std::size_t>(width_) * height_),
+              looks_(hits_.size()) {}
+        Studio(const Studio&) = delete;  // the tree points into this scene
+        Studio& operator=(const Studio&) = delete;
+
+        void draw(const View& view, const Style& style) {
+            if (style.method == Method::Fill)
+                fill_all(view);
+            else
+                trace_all(view);
+            const Vec3 eye = unturn({0, 0, -view.distance}, view);
+            for (int y = 0; y < height_; ++y)
+                for (int x = 0; x < width_; ++x) {
+                    const std::size_t i = index(x, y);
+                    looks_[i] = hits_[i].triangle < 0
+                                    ? Look{}
+                                    : look(hits_[i], eye, ray(x, y, view), style, style.bounces);
+                }
+        }
+
+        // The picture with colour codes. A code is only written when the colour changes.
+        std::string text() const {
+            std::string out;
+            char code[32], last[32] = "";
+            for (int y = 0; y < height_; ++y, out += '\n')
+                for (int x = 0; x < width_; ++x) {
+                    const Look& l = looks_[index(x, y)];
+                    if (l.light < 0) {
+                        out += ' ';
+                        continue;
+                    }
+                    const auto byte = [](float v) {
+                        return static_cast<int>(std::clamp(v, 0.0f, 1.0f) * 255 + 0.5f);
+                    };
+                    std::snprintf(code, sizeof code, "\x1b[38;2;%d;%d;%dm", byte(l.color.r),
+                                  byte(l.color.g), byte(l.color.b));
+                    if (std::string_view(code) != last)
+                        out += code, std::copy(code, code + sizeof code, last);
+                    const int last_letter = static_cast<int>(Screen::kRamp.size()) - 1;
+                    out += Screen::kRamp[std::clamp(static_cast<int>(l.light * Screen::kRamp.size()), 0,
+                                                    last_letter)];
+                }
+            return out += "\x1b[0m";
+        }
+
+        struct Look {
+            Color color;
+            float light = -1;
+        };  // light below 0: nothing here
+        const std::vector<Look>& looks() const { return looks_; }
+        const std::vector<Hit>& hits() const { return hits_; }
+
+    private:
+        struct Point {
+            Vec3 at;
+            float b, c;
+        };  // a corner that remembers its weights
+        struct Spot {
+            float x, y, inv_z, b_z, c_z;
+        };  // the same on the screen, divided by depth
+
+        std::size_t index(int x, int y) const { return static_cast<std::size_t>(y) * width_ + x; }
+
+        static Vec3 turn(Vec3 p, const View& v) {
+            const float cy = std::cos(v.yaw), sy = std::sin(v.yaw), cp = std::cos(v.pitch),
+                        sp = std::sin(v.pitch);
+            const Vec3 q = {cy * p.x + sy * p.z, p.y, cy * p.z - sy * p.x};
+            return {q.x, cp * q.y - sp * q.z, sp * q.y + cp * q.z};
+        }
+        static Vec3 unturn(Vec3 p, const View& v) {  // the same two turns, backwards
+            const float cy = std::cos(v.yaw), sy = std::sin(v.yaw), cp = std::cos(v.pitch),
+                        sp = std::sin(v.pitch);
+            const Vec3 q = {p.x, cp * p.y + sp * p.z, cp * p.z - sp * p.y};
+            return {cy * q.x - sy * q.z, q.y, cy * q.z + sy * q.x};
+        }
+
+        // The direction from the eye through the middle of a cell: section 1, backwards.
+        Vec3 ray(int x, int y, const View& view) const {
+            const float half = 0.5f * height_;
+            return unturn({(x + 0.5f - 0.5f * width_) / (view.zoom * half * Screen::kCellShape),
+                           (half - y - 0.5f) / (view.zoom * half), 1},
+                          view);
+        }
+
+        // For each cell: which triangle does its ray meet first?
+        void trace_all(const View& view) {
+            const Vec3 eye = unturn({0, 0, -view.distance}, view);
+            for (int y = 0; y < height_; ++y)
+                for (int x = 0; x < width_; ++x) hits_[index(x, y)] = tree_.trace(eye, ray(x, y, view));
+        }
+
+        // For each triangle: which cells does it cover?
+        void fill_all(const View& view) {
+            std::fill(hits_.begin(), hits_.end(), Hit{});
+            for (std::size_t id = 0; id < scene_.triangles.size(); ++id) {
+                Point p[3], cut[4];
+                for (int k = 0; k < 3; ++k)
+                    p[k] = {turn(scene_.triangles[id].at[k], view) + Vec3{0, 0, view.distance},
+                            k == 1 ? 1.0f : 0.0f, k == 2 ? 1.0f : 0.0f};
+                if (dot(cross(p[1].at - p[0].at, p[2].at - p[0].at), p[0].at) >= 0) continue;
+                int n = 0;
+                for (int k = 0; k < 3;
+                     ++k) {  // near clipping; the weights are cut along with the corners
+                    const Point& a = p[k];
+                    const Point& b = p[(k + 1) % 3];
+                    if (a.at.z >= Screen::kNear) cut[n++] = a;
+                    if ((a.at.z >= Screen::kNear) != (b.at.z >= Screen::kNear)) {
+                        const float t = (Screen::kNear - a.at.z) / (b.at.z - a.at.z);
+                        cut[n++] = {a.at + t * (b.at - a.at), a.b + t * (b.b - a.b),
+                                    a.c + t * (b.c - a.c)};
+                    }
+                }
+                for (int k = 2; k < n; ++k)
+                    fill(project(cut[0], view.zoom), project(cut[k - 1], view.zoom),
+                         project(cut[k], view.zoom), static_cast<int>(id));
+            }
+        }
+
+        Spot project(const Point& p, float zoom) const {
+            const float half = 0.5f * height_, inv_z = 1 / p.at.z;
+            return {0.5f * width_ + zoom * p.at.x * inv_z * half * Screen::kCellShape,
+                    half - zoom * p.at.y * inv_z * half, inv_z, p.b * inv_z, p.c * inv_z};
+        }
+
+        // Blend 1/z, b/z and c/z over the triangle; dividing by 1/z gives the true weights back.
+        void fill(const Spot& a, const Spot& b, const Spot& c, int id) {
+            const auto edge = [](const Spot& p, const Spot& q, float x, float y) {
+                return (q.x - p.x) * (y - p.y) - (q.y - p.y) * (x - p.x);
+            };
+            const float area = edge(a, b, c.x, c.y);
+            if (!(area > 0)) return;
+            const auto cell = [](float v, int size) {
+                return static_cast<int>(std::clamp(v, 0.0f, static_cast<float>(size)));
+            };
+            const int x0 = cell(std::min({a.x, b.x, c.x}), width_),
+                      x1 = cell(std::max({a.x, b.x, c.x}) + 1, width_);
+            const int y0 = cell(std::min({a.y, b.y, c.y}), height_),
+                      y1 = cell(std::max({a.y, b.y, c.y}) + 1, height_);
+            for (int y = y0; y < y1; ++y)
+                for (int x = x0; x < x1; ++x) {
+                    const float px = x + 0.5f, py = y + 0.5f;
+                    const float wa = edge(b, c, px, py), wb = edge(c, a, px, py),
+                                wc = edge(a, b, px, py);
+                    if (wa < 0 || wb < 0 || wc < 0) continue;
+                    const float inv_z = (wa * a.inv_z + wb * b.inv_z + wc * c.inv_z) / area;
+                    Hit& best = hits_[index(x, y)];
+                    if (best.triangle >= 0 && inv_z * best.z <= 1)
+                        continue;  // something nearer is there
+                    const float z = 1 / inv_z;
+                    best = {id, z, (wa * a.b_z + wb * b.b_z + wc * c.b_z) / area * z,
+                            (wa * a.c_z + wb * b.c_z + wc * c.c_z) / area * z};
+                }
+        }
+
+        // Colour and light of a hit. Both methods end here.
+        Look look(const Hit& hit, Vec3 from, Vec3 dir, const Style& style, int bounces) const {
+            const Triangle& t = scene_.triangles[hit.triangle];
+            const Paint& paint = scene_.paints[t.paint];
+            const float a = 1 - hit.b - hit.c;
+            const Vec3 flat = face(t),
+                       normal = style.smooth ? normalize(blend(t.normal, hit.b, hit.c)) : flat;
+            const Vec3 p = from + hit.z * dir + 0.001f * flat;  // a hair above the surface
+
+            float sun = std::max(0.0f, dot(normal, sun_));
+            if (sun > 0 && style.shadows == Shadows::Map && map_.hides(p, style.margin)) sun = 0;
+            if (sun > 0 && style.shadows == Shadows::Rays && tree_.trace(p, sun_, true).triangle >= 0)
+                sun = 0;
+            const Look own = {paint.picture.at(a * t.u[0] + hit.b * t.u[1] + hit.c * t.u[2],
+                                               a * t.v[0] + hit.b * t.v[1] + hit.c * t.v[2]),
+                              0.1f + 0.9f * sun};
+            if (paint.mirror <= 0 || bounces <= 0) return own;
+
+            const Vec3 away = dir - 2 * dot(dir, normal) * normal;  // the mirrored direction
+            const Hit next = tree_.trace(p, away);
+            const Look seen = next.triangle < 0 ? Look{{0.45f, 0.62f, 0.9f}, 0.3f}
+                                                : look(next, p, away, style, bounces - 1);
+            return {mix(own.color, seen.color, paint.mirror),
+                    own.light + paint.mirror * (seen.light - own.light)};
+        }
+
+        Scene scene_;
+        Vec3 sun_;
+        Tree tree_;
+        SunMap map_;
+        int width_, height_;
+        std::vector<Hit> hits_;
+        std::vector<Look> looks_;
+    };
+
+    }  // namespace ascii3d
+    """).strip()
+    SCENE = dedent(r"""
+    // studio.cpp    g++ -std=c++20 -O3 -march=native studio.cpp -o studio && ./studio trace (Ctrl+C
+    // stops it)
+    #include "studio.hpp"
+
+    #include <chrono>
+    #include <cstring>
+    #include <numbers>
+    #include <thread>
+
+    using namespace ascii3d;
+
+    constexpr Color kWall{0.93f, 0.80f, 0.56f}, kGlass{0.36f, 0.68f, 0.95f}, kDoor{0.72f, 0.40f, 0.22f};
+    constexpr Color kRoof{0.90f, 0.36f, 0.27f}, kRoofDark{0.66f, 0.22f, 0.19f},
+        kBrick{0.72f, 0.72f, 0.76f};
+    constexpr Color kGrass{0.45f, 0.80f, 0.42f}, kGrassDark{0.16f, 0.50f, 0.32f},
+        kRed{0.96f, 0.32f, 0.42f}, kWhite{0.97f, 0.97f, 0.97f};
+
+    // One letter per colour: a picture you can edit.
+    Picture wall_picture() {
+        const std::vector<std::string> rows = {"............", "............", "............",
+                                               "............", "............", "............",
+                                               ".ooo....ooo.", ".ooo.##.ooo.", ".ooo.##.ooo.",
+                                               ".....##.....", ".....##.....", ".....##....."};
+        Picture p{12, 12, {}};
+        for (const std::string& row : rows)
+            for (const char c : row) p.colors.push_back(c == 'o' ? kGlass : c == '#' ? kDoor : kWall);
+        return p;
+    }
+
+    void add(Scene& s, Vec3 a, Vec3 b, Vec3 c, int paint) {  // a flat triangle; the caller sets u and v
+        Triangle t{{a, b, c}, {}, {0, 0, 0}, {0, 0, 0}, paint};
+        for (Vec3& n : t.normal) n = normalize(cross(b - a, c - a));
+        s.triangles.push_back(t);
+    }
+
+    // A house and a ball on a lawn.
+    Scene garden() {
+        Scene s;
+        s.paints = {{{2, 2, {kGrass, kGrassDark, kGrassDark, kGrass}}},
+                    {wall_picture()},
+                    {{1, 2, {kRoof, kRoofDark}}},
+                    {{1, 1, {kBrick}}},
+                    {{2, 1, {kRed, kWhite}}, 0.7f}};
+        const float g = 2.4f;  // the lawn: two large triangles
+        add(s, {-g, -1, -g}, {-g, -1, g}, {g, -1, g}, 0);
+        add(s, {-g, -1, -g}, {g, -1, g}, {g, -1, -g}, 0);
+        for (Triangle& t : s.triangles)
+            for (int k = 0; k < 3; ++k)
+                t.u[k] = (t.at[k].x + g) / 1.2f, t.v[k] = (t.at[k].z + g) / 1.2f;
+
+        const std::vector<Vec3> p = {{-1, -1, -0.8f},
+                                     {1, -1, -0.8f},
+                                     {1, 0.2f, -0.8f},
+                                     {-1, 0.2f, -0.8f},
+                                     {-1, -1, 0.8f},
+                                     {1, -1, 0.8f},
+                                     {1, 0.2f, 0.8f},
+                                     {-1, 0.2f, 0.8f},
+                                     {-1, 1, 0},
+                                     {1, 1, 0},
+                                     {0.4f, 0.3f, -0.55f},
+                                     {0.75f, 0.3f, -0.55f},
+                                     {0.75f, 1.25f, -0.55f},
+                                     {0.4f, 1.25f, -0.55f},
+                                     {0.4f, 0.3f, -0.2f},
+                                     {0.75f, 0.3f, -0.2f},
+                                     {0.75f, 1.25f, -0.2f},
+                                     {0.4f, 1.25f, -0.2f}};
+        const std::vector<std::array<int, 3>> house = {
+            {0, 3, 2},    {0, 2, 1},    {4, 5, 6},    {4, 6, 7},    {0, 1, 5},    {0, 5, 4},
+            {0, 4, 7},    {0, 7, 3},    {3, 7, 8},    {1, 2, 6},    {1, 6, 5},    {2, 9, 6},
+            {3, 8, 9},    {3, 9, 2},    {7, 6, 9},    {7, 9, 8},    {10, 13, 12}, {10, 12, 11},
+            {14, 15, 16}, {14, 16, 17}, {10, 14, 17}, {10, 17, 13}, {11, 12, 16}, {11, 16, 15},
+            {13, 17, 16}, {13, 16, 12}};
+        const Vec3 move = {-0.8f, 0, 0.4f};
+        for (const auto& [i, j, k] : house) {
+            const Vec3 n = normalize(cross(p[j] - p[i], p[k] - p[i]));
+            const bool roof = i < 10 && n.y > 0.1f;
+            add(s, p[i] + move, p[j] + move, p[k] + move, i >= 10 ? 3 : roof ? 2 : 1);
+            for (int q = 0; q < 3; ++q) {
+                const Vec3 at = p[std::array{i, j, k}[q]];
+                s.triangles.back().u[q] = std::abs(n.x) > 0.5f ? (at.z + 0.8f) / 1.6f : (at.x + 1) / 2;
+                s.triangles.back().v[q] = roof ? 4 * at.y : (at.y + 1) / 2;
+            }
+        }
+
+        // The ball: flat triangles, but every corner keeps the round ball's normal.
+        const int around = 16, down = 8;
+        const float turn = 2 * std::numbers::pi_v<float>, radius = 0.65f;
+        const Vec3 middle = {1.25f, -1 + radius, -1.05f};
+        const auto corner = [&](Triangle& t, int k, int i, int j) {
+            const float a = turn * i / around, h = turn / 2 * j / down;
+            t.normal[k] = {std::sin(h) * std::cos(a), std::cos(h), std::sin(h) * std::sin(a)};
+            t.at[k] = middle + radius * t.normal[k];
+            t.u[k] = 4.0f * i / around;
+            t.v[k] = 0;
+        };
+        for (int i = 0; i < around; ++i)
+            for (int j = 0; j < down; ++j) {
+                Triangle a, b;
+                a.paint = b.paint = 4;
+                corner(a, 0, i, j), corner(a, 1, i + 1, j + 1), corner(a, 2, i, j + 1);
+                corner(b, 0, i, j), corner(b, 1, i + 1, j), corner(b, 2, i + 1, j + 1);
+                if (j < down - 1) s.triangles.push_back(a);
+                if (j > 0) s.triangles.push_back(b);
+            }
+        for (Triangle& t : s.triangles)
+            for (Vec3& at : t.at) at.y += 0.3f;  // to the middle of the picture
+        return s;
+    }
+
+    #ifndef STUDIO_NO_MAIN
+    int main(int argc, char** argv) {
+        Style style;
+        if (argc > 1 && std::strcmp(argv[1], "trace") == 0)
+            style = {.method = Method::Trace, .shadows = Shadows::Rays, .bounces = 2};
+        Studio studio(garden(), 100, 36);
+        std::fputs("\x1b[2J", stdout);
+        for (int frame = 0;; ++frame) {
+            studio.draw({.yaw = 0.5f + 0.03f * frame, .pitch = -0.45f, .distance = 5.4f}, style);
+            const std::string picture = "\x1b[H" + studio.text();
+            std::fwrite(picture.data(), 1, picture.size(), stdout);
+            std::fflush(stdout);
+            std::this_thread::sleep_for(std::chrono::milliseconds(33));
+        }
+    }
+    #endif
+    """).strip()
+    return CPP, DEMO, STUDIO, SCENE
 
 
 @app.cell(hide_code=True)
@@ -1456,24 +2290,344 @@ def _():
 
 
 @app.cell(hide_code=True)
-def _(CPP, DEMO):
+def _():
+    mo.md(r"""
+    ## 6. Paint it
+
+    Section 5 left us plenty of time per picture, so let's spend some on looks. Section 2's three weights blend *anything* stored at the corners: colours, places on a picture, normals. **Go through the four steps.**
+    """)
+    return
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.vstack(
+        [
+            mo.ui.anywidget(Studio(mode="paint")),
+            mo.callout(
+                mo.md(
+                    "**Letter = how much light, colour = what it is made of.** A normal screen has to multiply the two into one colour per pixel; a coloured letter can show both."
+                ),
+                kind="info",
+            ),
+        ]
+    )
+    return
+
+
+@app.cell(hide_code=True)
+def _(STUDIO):
+    mo.ui.tabs(
+        {
+            "Why blending needs depth": proof(
+                [
+                    (r"u = p\,x + q\,z + r", "a place u on the picture grows evenly along a flat wall"),
+                    (r"\frac{u}{z} = p\,\frac{x}{z} + q + r\,\frac{1}{z}", "divide by z"),
+                    (r"\frac{u}{z} = p\,x_s + q + r\,\frac{1}{z}", "x/z is the place on the screen"),
+                    (
+                        r"\frac{1}{z}, \; \frac{u}{z} \; \text{are straight}",
+                        "1/z by section 3, so u/z too: blend both with the weights",
+                    ),
+                    (r"u = \frac{u/z}{1/z}", "then divide: right again, in every cell"),
+                ],
+                height=225,
+            ),
+            "Pictures": mo.vstack(
+                [
+                    mo.md(
+                        "A picture on a surface is called a **texture**. Each corner stores where it sits on the picture, as (u, v) from 0 to 1. The walls use this one, 12 × 12 squares, typed as text: `o` is glass, `#` is door."
+                    ),
+                    mo.hstack(
+                        [
+                            drawing(
+                                168,
+                                168,
+                                "".join(
+                                    f'<rect x="{14 * x}" y="{14 * y}" width="14" height="14" fill="{dict(o="#5cadf2", **{"#": "#b86638"}).get(c, "#edcc8f")}"/>'
+                                    for y, row in enumerate(
+                                        ["." * 12] * 6 + [".ooo....ooo."] + [".ooo.##.ooo."] * 2 + [".....##....."] * 3
+                                    )
+                                    for x, c in enumerate(row)
+                                ),
+                            ),
+                            mo.md(cpp_part(STUDIO, "struct Picture {")),
+                        ],
+                        widths=[1, 3],
+                        gap=2,
+                        align="center",
+                    ),
+                    mo.md(
+                        "A window is only a few letters wide, so finer details would flicker or vanish. Standard engines keep smaller, averaged copies of every picture for this (*mipmaps*)."
+                    ),
+                ]
+            ),
+            "Smooth shading": mo.md(r"""
+            The ball has 224 flat triangles, yet each corner stores the normal of the *true* round ball. In every cell:
+
+            $$n = w_A n_A + w_B n_B + w_C n_C, \quad \text{then stretch it back to length 1}$$
+
+            Neighbours share the normals along their common edge, so the light has no jump there. House corners must *not* share: each wall stores its own normal, or the house would look inflated.
+            """),
+            "The C++": mo.md(
+                "Corners carry their weights through clipping and projection. Here they are blended, in every cell:\n\n"
+                + cpp_part(STUDIO, "void fill(const Spot& a")
+            ),
+            "Colour in a terminal": mo.md("""
+            The text `ESC[38;2;255;80;0m` switches a terminal to red 255, green 80, blue 0, until the next such code.
+
+            | One picture of 100 × 36 letters | Bytes |
+            | :--- | ---: |
+            | letters only | 3,636 |
+            | a colour code before every letter | about 25,500 |
+            | a code only when the colour changes | 7,705 |
+
+            Colour makes the text longer, and the terminal has to read all of it: skipping repeated codes is the cheapest speed-up here.
+            """),
+        }
+    )
+    return
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.md(r"""
+    ## 7. Shadows
+
+    Section 4 only asks whether a surface *faces* the sun, not whether something stands in between. "Is something in front?" is section 3's question, so give the **sun its own depth buffer**. **Drag the sun and the blue point**, then set the margin to 0.
+    """)
+    return
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.vstack(
+        [
+            mo.ui.anywidget(SunMapSide()),
+            mo.callout(
+                mo.md(
+                    "**In shadow = the sun can't see it.** Draw the scene once from the sun and keep only the heights. A point is dark if the map holds something higher. The strip under the ground shows light and shadow."
+                ),
+                kind="info",
+            ),
+        ]
+    )
+    return
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.vstack(
+        [
+            mo.md("The same in the garden. **Turn the sun**, then spoil the margin and the map size."),
+            mo.ui.anywidget(Studio(mode="shadow")),
+        ]
+    )
+    return
+
+
+@app.cell(hide_code=True)
+def _(STUDIO):
+    mo.ui.tabs(
+        {
+            "How much margin": proof(
+                [
+                    (r"\text{stored: height at the middle}", "but a point can lie anywhere in the map's cell, of width w"),
+                    (r"\text{at most } \frac{w}{2} \text{ away}", "from the middle, sideways"),
+                    (r"\text{height changes by } \frac{w}{2}\tan\theta", "on ground tilted by θ from the sun"),
+                    (r"\text{margin} \ge \frac{w}{2}\tan\theta", "then no flat ground shades itself"),
+                ]
+            ),
+            "Map or ray": mo.md("""
+            | | The sun's map | A ray to the sun |
+            | :--- | :--- | :--- |
+            | question | is the stored height larger? | does the ray hit anything? |
+            | cost | draw the scene once more, then one look-up per cell | one search per cell |
+            | errors | blocky edges, stripes, gaps | none of these |
+            | measured, 100 × 36 letters | no measurable extra time per picture, after 0.5 ms to make the map | 0.15 ms becomes 0.54 ms |
+
+            The two disagree in 0.75% of the cells here (60 random views, a 512 × 512 map), at the edges of shadows. The map only has to be made again when the sun or an object moves.
+            """),
+            "The C++": mo.md(cpp_part(STUDIO, "bool hides(", "Vec3 look(Vec3 p) const")),
+        }
+    )
+    return
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.md(r"""
+    ## 8. Trace rays
+
+    A ray to the sun answers "what is in the way?" exactly. Ask the same from the eye, and we don't need to fill triangles at all. **Drag the violet cell** and follow its ray.
+    """)
+    return
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.vstack(
+        [
+            mo.ui.anywidget(RayPath()),
+            mo.callout(
+                mo.md(
+                    "**One tool for everything:** *what does this ray hit first?* From the eye it finds the surface, towards the sun it finds shadows, and bounced off a mirror it finds the reflection."
+                ),
+                kind="info",
+            ),
+        ]
+    )
+    return
+
+
+@app.cell(hide_code=True)
+def _():
     mo.vstack(
         [
             mo.md(
-                "### Take it home\n`ascii3d.hpp` is the whole engine in one header, with no dependencies. `demo.cpp` spins the house, or a donut, in your terminal."
+                "The garden again, now with one ray per letter. **Compare with filling**, take the mirror away, and switch the boxes off."
             ),
-            mo.md("```\ng++ -std=c++20 -O3 -march=native demo.cpp -o demo\n./demo            # the house\n./demo donut\n```"),
+            mo.ui.anywidget(Studio(mode="rays")),
+        ]
+    )
+    return
+
+
+@app.cell(hide_code=True)
+def _(STUDIO):
+    mo.ui.tabs(
+        {
+            "The same loops, swapped": mo.md("""
+            ```cpp
+            // Filling: whose cells are these?            // Ray tracing: what does this cell see?
+            for (triangle : triangles)                    for (cell : screen)
+                for (cell : cells_inside(triangle))           for (triangle : triangles)
+                    keep_if_nearer(cell, triangle);               keep_if_nearer(cell, triangle);
+            ```
+
+            Both end with the same three facts per cell: *which triangle, how far, which weights*. So one function computes colour and light for both, and they draw the same picture.
+
+            **What becomes unnecessary:** near clipping (a ray only looks forward), the depth buffer (each ray keeps its own nearest hit) and the sun's map.
+            """),
+            "Where a ray hits": proof(
+                [
+                    (r"p = o + t\,d", "a ray: start at o, walk t steps along d"),
+                    (r"n \cdot (p - A) = 0", "p lies in the triangle's plane: at a right angle to the normal"),
+                    (r"n \cdot (o - A) + t\, n \cdot d = 0", "put the ray in"),
+                    (r"t = -\frac{n \cdot (o - A)}{n \cdot d}", "solve for t. Then section 2's three weights: inside?"),
+                ]
+            ),
+            "Mirrors": proof(
+                [
+                    (r"d = d_n + d_f", "split the ray: one part along the normal, one along the mirror's surface"),
+                    (r"d_n = (d \cdot n)\, n", "the dot product measures the part along n"),
+                    (r"r = -d_n + d_f", "a mirror turns only that part around"),
+                    (r"r = d - 2 (d \cdot n)\, n", "put d_f = d − d_n in"),
+                ]
+            ),
+            "Boxes in boxes": mo.md(
+                "Trying all triangles for every ray is section 5's mistake again. Put the triangles in a box, halve them into two smaller boxes, and so on: a ray that misses a box skips all of its contents. This is called a *bounding volume hierarchy*.\n\n"
+                + cpp_part(STUDIO, "Hit trace(")
+            ),
+            "Ray test": mo.md(cpp_part(STUDIO, "inline bool meet(")),
+            "Colour and light": mo.md(
+                "Filling and ray tracing both end here. A mirror calls the function again for what it sees.\n\n"
+                + cpp_part(STUDIO, "Look look(")
+            ),
+        }
+    )
+    return
+
+
+@app.cell(hide_code=True)
+def _():
+    _race = pd.DataFrame(
+        [
+            {"triangles": n, "method": m, "µs": t}
+            for n, fill, rays in [
+                (252, 116.8, 958.7),
+                (1008, 202.7, 1290.3),
+                (4032, 326.5, 1340.2),
+                (16128, 958.4, 1449.6),
+                (64512, 3888.3, 1714.9),
+                (258048, 14688.6, 2291.5),
+            ]
+            for m, t in (("fill triangles", fill), ("trace rays", rays))
+        ]
+    )
+    _lines = alt.Chart(_race).encode(
+        x=alt.X(
+            "triangles:Q",
+            scale=alt.Scale(type="log", domain=[200, 1200000]),
+            axis=alt.Axis(values=[1000, 10000, 100000], format=","),
+            title="triangles in the scene",
+        ),
+        y=alt.Y(
+            "µs:Q",
+            scale=alt.Scale(type="log", domain=[100, 20000]),
+            axis=alt.Axis(values=[100, 1000, 10000], format=","),
+            title="time per picture (µs)",
+        ),
+        color=alt.Color(
+            "method:N",
+            scale=alt.Scale(domain=["fill triangles", "trace rays"], range=[BLUE, VIOLET]),
+            legend=alt.Legend(title=None, orient="top"),
+        ),
+        tooltip=["method", alt.Tooltip("triangles:Q", format=","), alt.Tooltip("µs:Q", format=",.0f")],
+    )
+    mo.vstack(
+        [
+            mo.md(
+                "### Which one is faster?\nThe same garden in 100 × 36 letters, its triangles split into more and more pieces. No shadows or mirrors."
+            ),
+            (_lines.mark_line(strokeWidth=2) + _lines.mark_point(filled=True, size=60, opacity=1)).properties(
+                width=520, height=240
+            ),
+            mo.md("""
+            **Filling** touches every triangle, so 1,000 times the triangles cost over 100 times as much. **Rays** only open a few more boxes: about twice as much. With 252 triangles filling is 8 times faster; with 258,048 it is 6 times slower.
+
+            *Measured in C++ as in section 5, one thread. This filler looks at every triangle in every picture; large engines skip whole objects first. Making the tree is not included.*
+            """),
+            mo.callout(
+                mo.md(
+                    "**Letters favour rays:** 3,600 letters need 3,600 rays from the eye, a full HD screen 2 million. That is why games fill triangles first and add rays only for some shadows and mirrors, on special hardware."
+                ),
+                kind="success",
+            ),
+        ]
+    )
+    return
+
+
+@app.cell(hide_code=True)
+def _(CPP, DEMO, SCENE, STUDIO):
+    mo.vstack(
+        [
+            mo.md(
+                "### Take it home\n- `ascii3d.hpp` is sections 1 to 5 in one header, with no dependencies. `demo.cpp` spins the house, or a donut, in your terminal.\n- `studio.hpp` adds sections 6 to 8 on top. `studio.cpp` is the garden scene, in colour."
+            ),
+            mo.md(
+                "```\ng++ -std=c++20 -O3 -march=native demo.cpp -o demo\n./demo            # the house\n./demo donut\n\ng++ -std=c++20 -O3 -march=native studio.cpp -o studio\n./studio          # fill triangles\n./studio trace    # trace rays\n```"
+            ),
             mo.hstack(
                 [
                     mo.download(CPP.encode(), filename="ascii3d.hpp", label="Download ascii3d.hpp"),
                     mo.download(DEMO.encode(), filename="demo.cpp", label="Download demo.cpp"),
+                    mo.download(STUDIO.encode(), filename="studio.hpp", label="Download studio.hpp"),
+                    mo.download(SCENE.encode(), filename="studio.cpp", label="Download studio.cpp"),
                 ],
                 justify="start",
             ),
             mo.accordion(
-                {"Read all of ascii3d.hpp": mo.md(f"```cpp\n{CPP}\n```"), "Read demo.cpp": mo.md(f"```cpp\n{DEMO}\n```")}
+                {
+                    "Read all of ascii3d.hpp": mo.md(f"```cpp\n{CPP}\n```"),
+                    "Read demo.cpp": mo.md(f"```cpp\n{DEMO}\n```"),
+                    "Read all of studio.hpp": mo.md(f"```cpp\n{STUDIO}\n```"),
+                    "Read studio.cpp": mo.md(f"```cpp\n{SCENE}\n```"),
+                }
             ),
-            mo.md("The demo moves the cursor with control codes that Linux, macOS and Windows Terminal understand."),
+            mo.md(
+                "Keep the four files in one folder. The demos use control codes for the cursor and 24-bit colours, which most modern terminals understand."
+            ),
         ]
     )
     return
@@ -1589,6 +2743,26 @@ def _():
                     correct_matches={0: 0, 1: 1, 2: 2, 3: 3, 4: 4},
                 )
             ),
+            mo.ui.anywidget(
+                MatchingWidget(
+                    question="Which idea does the job in sections 6 to 8?",
+                    left=[
+                        "A ball of flat pieces looks round",
+                        "Squares on the lawn stay square",
+                        "Stripes on sunny ground disappear",
+                        "The house shows up in the ball",
+                        "250,000 triangles, but only a few tests per ray",
+                    ],
+                    right=[
+                        "blending the normals",
+                        "blending 1/z along with the weights",
+                        "a margin for the sun's map",
+                        "a ray that bounces on",
+                        "boxes in boxes",
+                    ],
+                    correct_matches={0: 0, 1: 1, 2: 2, 3: 3, 4: 4},
+                )
+            ),
         ]
     )
     return
@@ -1601,13 +2775,16 @@ def _():
             "Sources and limits": mo.md("""
             - The edge test: [Pineda (1988), *A parallel algorithm for polygon rasterization*](https://doi.org/10.1145/54852.378457).
             - Clipping: [Sutherland and Hodgman (1974)](https://doi.org/10.1145/360767.360802). The depth buffer goes back to Ed Catmull's thesis (1974).
+            - Smooth shading: [Phong (1975)](https://doi.org/10.1145/360825.360839). The sun's map: [Williams (1978)](https://doi.org/10.1145/965139.807402).
+            - Ray tracing with mirrors: [Whitted (1980)](https://doi.org/10.1145/358876.358882). The ray test: [Möller and Trumbore (1997)](https://doi.org/10.1080/10867651.1997.10487468).
             - To go on: [tinyrenderer](https://github.com/ssloy/tinyrenderer), a larger software engine in C++ that writes images.
 
             **Checks.** The C++ engine was compared with a separate program that shoots a ray through every cell: 400 random scenes, 787,000 cells, no difference. The pictures on this page come from
-            a JavaScript copy, compared with the C++ engine on 300 scenes: no difference.
+            a JavaScript copy, compared with the C++ engine on 300 scenes: no difference. In `studio.hpp`, filling and ray tracing check each other: over 60 views, 1 of 80,000 cells differs, at an edge. Its
+            JavaScript copy matches on 40 views.
 
-            **Limits.** Only the near side is clipped; what lies outside the picture is skipped cell by cell. Colour, textures, shadows and smooth shading are left out, and so is ray tracing, which
-            starts from the cells instead of the triangles. Letter shapes are ignored: some programs pick a letter that *looks* like the edge in its cell.
+            **Limits.** Only the near side is clipped; what lies outside the picture is skipped cell by cell. Transparency, shiny spots, soft shadows and light that
+            bounces between dull surfaces (path tracing) are left out. The lights and colours are chosen to look good, not measured. Letter shapes are ignored: some programs pick a letter that *looks* like the edge in its cell.
             """)
         }
     )

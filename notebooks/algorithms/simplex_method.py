@@ -12,7 +12,7 @@
 #
 # [tool.curriculum]
 # title = "Linear programming and the simplex method"
-# summary = "Plan a bakery's day, walk the corners to the best plan, and build the solver in C++."
+# summary = "Plan a bakery's day, walk the corners to the best plan, build the solver in C++, and speed it up with the revised method."
 # runtime = "wasm"
 # ///
 
@@ -24,6 +24,7 @@ app = marimo.App(width="medium", app_title="Linear programming and the simplex m
 
 with app.setup:
     import html
+    import random
     from fractions import Fraction
     from textwrap import dedent
 
@@ -193,6 +194,7 @@ def _():
         B -->|"each table<br/>is one corner"| C["3. Walk the<br/>corners"]
         C -->|"ask what<br/>it assumes"| D["4. When it<br/>breaks"]
         D -->|"turn answers<br/>into functions"| E["5. C++<br/>solver"]
+        E -->|"stop writing what<br/>nobody reads"| F["6. Revised<br/>method"]
     """)
     return
 
@@ -239,6 +241,16 @@ def _(half_b, half_sense):
             $x + 2(16 - 2x) = 14 \;\Rightarrow\; 32 - 3x = 14 \;\Rightarrow\; x = 6,\; y = 4$
 
             Adding a multiple of one equation to another never changes the crossing point.
+            """),
+            "Optional refresher: a table times a column": mo.md(r"""
+            Go along each line of the table, multiply it with the column number by number, and add:
+
+            $$\begin{pmatrix} 2 & 1 \\ 1 & 2 \end{pmatrix} \begin{pmatrix} 6 \\ 4 \end{pmatrix}
+            = \begin{pmatrix} 2 \cdot 6 + 1 \cdot 4 \\ 1 \cdot 6 + 2 \cdot 4 \end{pmatrix}
+            = \begin{pmatrix} 16 \\ 14 \end{pmatrix}$$
+
+            Each line of the first table is a **recipe** for mixing the lines of the second. The table with 1s on the
+            diagonal and 0s elsewhere changes nothing; the one that undoes $B$ is its **inverse**, $B^{-1}$. *(Section 6)*
             """),
             "Optional refresher: the C++ used here": mo.md("""
             | C++ | Meaning |
@@ -779,7 +791,9 @@ def draw_table(cols, lines, owners=None, foot=None, col=None, row=None, senses=N
     kinds = dict(cols)
 
     def cell(text, style=""):
-        return f'<td style="padding:4px 9px;text-align:center;{style}">{html.escape(str(text))}</td>'
+        return (
+            f'<td style="padding:4px 9px;text-align:center;{style}">{html.escape(str(text))}</td>'
+        )
 
     def head(name):
         return cell(name, f"font-weight:700;color:{tint.get(kinds.get(name), 'inherit')}")
@@ -832,12 +846,238 @@ def cpp_input(lp):
 
 
 @app.function(hide_code=True)
+def cpp_part(code, *names):
+    """Whole functions of a C++ file, found by a piece of their first line, with their comments."""
+    lines, parts = code.split("\n"), []
+    for name in names:
+        at = next(i for i, line in enumerate(lines) if name in line)
+        indent = lines[at][: len(lines[at]) - len(lines[at].lstrip())]
+        stop = next(i for i in range(at, len(lines)) if lines[i] in (indent + "}", indent + "};"))
+        while lines[at - 1].strip().startswith("//"):
+            at -= 1
+        parts.append(dedent("\n".join(lines[at : stop + 1])))
+    return "```cpp\n" + "\n\n".join(parts) + "\n```"
+
+
+@app.function(hide_code=True)
+def revised_view(rules, profit, chosen, picked, priced):
+    """The bakery through the revised method: a recipe, amounts, and only what is asked for."""
+    m, n = len(rules), len(profit)
+    names = ["x", "y"][:n] + [f"s{i + 1}" for i in range(m)]
+    columns = [[Fraction(r["a"][j]) for r in rules] for j in range(n)]
+    columns += [[Fraction(int(i == k)) for i in range(m)] for k in range(m)]
+    money = [Fraction(p) for p in profit] + [Fraction(0)] * m
+    recipe = [[Fraction(int(i == k)) for k in range(m)] for i in range(m)]
+    amounts, owners, trail = [Fraction(r["b"]) for r in rules], list(range(n, n + m)), []
+
+    def seen(col):
+        return [sum(a * b for a, b in zip(line, columns[col], strict=True)) for line in recipe]
+
+    def plan():
+        return [
+            float(sum(a for a, o in zip(amounts, owners, strict=True) if o == j)) for j in range(n)
+        ]
+
+    def first_out(d):
+        return min(
+            (a / v, o, i)
+            for i, (a, v, o) in enumerate(zip(amounts, d, owners, strict=True))
+            if v > 0
+        )
+
+    trail.append(plan())
+    for col in chosen:
+        d = seen(col)
+        _, _, row = first_out(d)
+        top = [v / d[row] for v in recipe[row]]
+        recipe = [
+            top if i == row else [v - d[i] * w for v, w in zip(line, top, strict=True)]
+            for i, line in enumerate(recipe)
+        ]
+        step = amounts[row] / d[row]
+        amounts = [step if i == row else a - d[i] * step for i, a in enumerate(amounts)]
+        owners[row] = col
+        trail.append(plan())
+    prices = [
+        sum(money[o] * line[k] for o, line in zip(owners, recipe, strict=True)) for k in range(m)
+    ]
+    costs = [sum(p * a for p, a in zip(prices, column, strict=True)) for column in columns]
+    gains = [c - v for c, v in zip(money, costs, strict=True)]
+    d = seen(picked) if picked >= 0 else None
+    out = first_out(d)[2] if d else -1
+    best = priced and all(g <= 0 for g in gains)
+    if d:
+        say = f"One more {names[picked]} changes the owners like this. {names[owners[out]]} runs out first, so {names[picked]} takes over its line."
+    elif best:
+        say = "No gain is positive: this is the best plan. We never wrote down the full table."
+    elif priced:
+        say = "Gain = profit minus the cost of what it uses, at these prices. Click a positive gain to build that column, and no other."
+        if any(p < 0 for p in prices):
+            say += " A price below 0 means that leaving some of it unused would earn more."
+    else:
+        say = "We only keep the recipe and the amounts. Ask what the ingredients are worth at this corner."
+    return {
+        "names": names, "kinds": ["x"] * n + ["slack"] * m, "rules": [r["name"] for r in rules],
+        "columns": [[show(v) for v in c] for c in columns], "money": [show(v) for v in money],
+        "recipe": [[show(v) for v in line] for line in recipe], "amounts": [show(a) for a in amounts],
+        "owners": owners, "prices": [show(p) for p in prices], "costs": [show(c) for c in costs],
+        "gains": [show(g) for g in gains], "helps": [g > 0 for g in gains], "priced": priced, "best": best,
+        "d": [show(v) for v in d] if d else [], "picked": picked, "out": out,
+        "ratios": [show(a / v) if v > 0 else "never" for a, v in zip(amounts, d, strict=True)] if d else [],
+        "plan": trail[-1], "trail": trail, "say": say,
+        "profit": show(sum(money[o] * a for o, a in zip(owners, amounts, strict=True))),
+    }  # fmt: skip
+
+
+@app.class_definition(hide_code=True)
+class RevisedBoard(anywidget.AnyWidget):
+    """Pivot with the recipe alone: ask for prices, pick a gain, build one column."""
+
+    _esm = (
+        PLANE
+        + r"""
+    function render({ model, el }) {
+      const root = document.createElement("div"); root.className = "lp";
+      const svg = make("svg", { viewBox: `0 0 ${W} ${H}`, class: "lp-rev" });
+      const back = make("g"), trail = make("polyline", { class: "trail" }), dot = make("circle", { r: 10, class: "dot" });
+      svg.append(back, trail, dot);
+      const side = document.createElement("div"); side.className = "side"; root.append(svg, side); el.append(root);
+      const send = changes => { for (const [k, v] of Object.entries(changes)) model.set(k, v); model.save_changes(); };
+      const button = (text, act, off = false, cls = "") => { const b = document.createElement("button"); b.textContent = text; b.disabled = off; b.className = cls; b.addEventListener("click", act); return b; };
+      const tableOf = rows => { const t = document.createElement("table"); rows.forEach(({ cells, cls = "" }) => { const tr = document.createElement("tr"); tr.className = cls; cells.forEach(c => { const td = document.createElement("td"); if (c instanceof Node) td.append(c); else if (c && c.text !== undefined) { td.textContent = c.text; td.className = c.cls || ""; } else td.textContent = c; tr.append(td); }); t.append(tr); }); return t; };
+      const title = (text, note) => { const d = document.createElement("div"); d.className = "title"; const b = document.createElement("b"); b.textContent = text; d.append(b, " " + note); return d; };
+      const draw = () => {
+        const v = model.get("view"); if (!v.names) return;
+        drawPlane(back, model.get("rules"), v.plan, model.get("profit")); dot.style.transform = `translate(${px(v.plan[0])}px, ${py(v.plan[1])}px)`; trail.setAttribute("points", v.trail.map(p => `${px(p[0])},${py(p[1])}`).join(" "));
+        const chosen = model.get("chosen"), p = v.picked >= 0, name = j => ({ text: v.names[j], cls: "h " + v.kinds[j] }), old = (c, j) => ({ text: c, cls: "old" + (j === v.picked ? " pick" : "") });
+        const kept = [{ cls: "names", cells: ["owner", ...v.rules, "amount", ...(p ? [name(v.picked), "runs out at"] : [])] },
+          ...v.recipe.map((r, i) => ({ cells: [name(v.owners[i]), ...r.map(c => ({ text: c, cls: "recipe" })), { text: v.amounts[i], cls: "end" }, ...(p ? [{ text: v.d[i], cls: "pick" }, { text: v.ratios[i], cls: i === v.out ? "pick strong" : "" }] : [])] }))];
+        if (v.priced) kept.push({ cls: "gain", cells: ["price", ...v.prices.map(c => ({ text: c, cls: "strong" })), "", ...(p ? ["", ""] : [])] });
+        const from = [{ cls: "names", cells: ["", ...v.names.map((_, j) => name(j))] }, ...v.rules.map((r, i) => ({ cells: [r, ...v.columns.map((c, j) => old(c[i], j))] })), { cls: "gain", cells: ["profit", ...v.money.map(old)] }];
+        if (v.priced) from.push({ cells: ["cost", ...v.costs] }, { cls: "gain", cells: ["gain", ...v.gains.map((g, j) => v.owners.includes(j) ? { text: "owner", cls: "quiet" } : v.helps[j] ? button(g, () => send({ picked: j === v.picked ? -1 : j }), false, "up" + (j === v.picked ? " chosen" : "")) : g)] });
+        const act = document.createElement("div"); act.className = "tools";
+        act.append(p ? button(`Walk: ${v.names[v.picked]} in, ${v.names[v.owners[v.out]]} out`, () => send({ chosen: [...chosen, v.picked], picked: -1, priced: false }), false, "go") : button("Work out prices and gains", () => send({ priced: true }), v.priced, "go"),
+          button("Restart", () => send({ chosen: [], picked: -1, priced: false }), !chosen.length && !v.priced));
+        const say = document.createElement("div"); say.className = "say"; say.textContent = v.say; const money = document.createElement("div"); money.innerHTML = `profit <b>${v.profit}</b>`;
+        side.replaceChildren(title("What we keep:", "the recipe, one column per rule"), tableOf(kept), title("The original numbers:", "read, never changed"), tableOf(from), money, say, act);
+      };
+      model.on("change:view", draw); draw(); return () => model.off("change:view", draw);
+    }
+    export default { render };
+    """
+    )
+    _css = (
+        PLANE_CSS
+        + """
+    .lp-rev .dot { transition: transform .6s ease; }
+    .lp .trail { fill: none; stroke: #257de0; stroke-width: 4; stroke-opacity: .55; }
+    .lp .side { flex: 1 1 300px; display: flex; flex-direction: column; gap: 8px; }
+    .lp table { border-collapse: collapse; font-variant-numeric: tabular-nums; width: max-content; }
+    .lp td { padding: 3px 8px; text-align: center; min-width: 28px; }
+    .lp tr.names td { font-size: 13px; }
+    .lp td.h { font-weight: 700; } .lp td.x { color: #257de0; } .lp td.slack { color: #0f9d76; }
+    .lp td.recipe { background: #8a8f9822; } .lp td.end { border-left: 1px solid #8a8f98; font-weight: 600; }
+    .lp td.old { opacity: .6; } .lp td.quiet { opacity: .45; font-size: 12px; } .lp td.strong { font-weight: 700; }
+    .lp td.pick { background: #8b5cf62e; opacity: 1; }
+    .lp tr.gain td { border-top: 1px solid #8a8f98; }
+    .lp button.up { border-color: #257de0; color: #257de0; font-weight: 700; }
+    .lp button.chosen, .lp button.go:enabled { border-color: #8b5cf6; color: #8b5cf6; font-weight: 700; }
+    .lp .say { min-height: 58px; } .lp .tools { display: flex; gap: 8px; } .lp .title { font-size: 13px; }
+    """
+    )
+    rules = traitlets.List().tag(sync=True)
+    profit = traitlets.List([3, 4]).tag(sync=True)
+    chosen = traitlets.List().tag(sync=True)
+    picked = traitlets.Int(-1).tag(sync=True)
+    priced = traitlets.Bool(False).tag(sync=True)
+    view = traitlets.Dict().tag(sync=True)
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self._show()
+
+    @traitlets.observe("chosen", "picked", "priced")
+    def _changed(self, _):
+        self._show()
+
+    def _show(self):
+        # The three values arrive one by one, so skip moments when they don't fit together.
+        if (
+            self.rules
+            and self.picked
+            not in revised_view(self.rules, self.profit, self.chosen, -1, True)["owners"]
+        ):
+            self.view = revised_view(self.rules, self.profit, self.chosen, self.picked, self.priced)
+
+
+@app.class_definition(hide_code=True)
+class NewProduct(anywidget.AnyWidget):
+    """Invent a product and see at once whether it is worth baking."""
+
+    _esm = (
+        PLANE
+        + r"""
+    function render({ model, el }) {
+      const root = document.createElement("div"); root.className = "lp"; const svg = make("svg", { viewBox: "0 0 620 212", class: "lp-new" }), art = make("g"); svg.append(art); svg.style.width = "620px"; root.append(svg); el.append(root);
+      const prices = model.get("prices"), names = ["flour, kg", "oven, hours", "boxes"], X = 150, K = [52, 52, 52, 26], top = [4, 4, 4, 12];
+      const grips = [0, 1, 2, 3].map(i => {
+        const g = make("circle", { r: 9, cy: 26 + 32 * i, class: "dot", tabindex: 0, role: "slider", "aria-label": i < 3 ? names[i] : "profit", style: "cursor:ew-resize" + (i < 3 ? ";fill:#0f9d76" : "") });
+        const get = () => model.get("recipe")[i], put = v => { const r = model.get("recipe").slice(); r[i] = clamp(Math.round(v * 2) / 2, 0, top[i]); if (r[i] !== get()) { model.set("recipe", r); model.save_changes(); draw(); } };
+        const move = e => { const m = svg.getScreenCTM().inverse(); put((new DOMPoint(e.clientX, e.clientY).matrixTransform(m).x - X) / K[i]); };
+        g.addEventListener("pointerdown", e => { e.preventDefault(); g.setPointerCapture(e.pointerId); g.onpointermove = move; }); g.addEventListener("pointerup", () => { g.onpointermove = null; });
+        g.addEventListener("keydown", e => { const d = { ArrowRight: .5, ArrowUp: .5, ArrowLeft: -.5, ArrowDown: -.5 }[e.key]; if (d) { e.preventDefault(); put(get() + d); } }); svg.append(g); return g;
+      });
+      const draw = () => {
+        const r = model.get("recipe"), out = [], cost = prices.map((p, i) => p * r[i]), total = cost.reduce((a, b) => a + b, 0), gain = r[3] - total;
+        [...names, "profit"].forEach((n, i) => { const y = 26 + 32 * i; out.push(make("text", { x: X - 14, y: y + 4, "text-anchor": "end" }, n), make("line", { x1: X, x2: X + K[i] * top[i], y1: y, y2: y, stroke: "#8a8f98", "stroke-width": 2 }), make("text", { x: X + K[i] * top[i] + 18, y: y + 4 }, i < 3 ? `${r[i]} × ${prices[i].toFixed(2)} = ${cost[i].toFixed(2)}` : r[3].toFixed(2))); grips[i].setAttribute("cx", X + K[i] * r[i]); });
+        let x = X; cost.forEach((c, i) => { out.push(make("rect", { x, y: 146, width: 26 * c, height: 16, fill: "#0f9d76", "fill-opacity": [.9, .6, .35][i] })); x += 26 * c; });
+        out.push(make("rect", { x: X, y: 166, width: 26 * r[3], height: 16, fill: "#257de0" }), make("text", { x: X - 14, y: 159, "text-anchor": "end" }, "cost at our prices"), make("text", { x: X - 14, y: 179, "text-anchor": "end" }, "profit"));
+        out.push(make("text", { x: X, y: 204, class: "name", style: `font-size:14px;fill:${gain > 1e-9 ? "#257de0" : "#e5383b"}` }, `gain = ${r[3].toFixed(2)} − ${total.toFixed(2)} = ${gain.toFixed(2).replace("-", "−")}: ${gain > 1e-9 ? "worth baking" : "not worth it"}`));
+        art.replaceChildren(...out);
+      };
+      model.on("change:recipe", draw); draw(); return () => model.off("change:recipe", draw);
+    }
+    export default { render };
+    """
+    )
+    _css = PLANE_CSS
+    prices = traitlets.List([2 / 3, 5 / 3, 0.0]).tag(sync=True)
+    recipe = traitlets.List([1.0, 1.0, 1.0, 3.5]).tag(sync=True)
+
+
+@app.function(hide_code=True)
+def fill_in(rules=24, products=48, uses=3):
+    """Pivot a random sparse problem; after each pivot, note which numbers aren't zero."""
+    rng, width = random.Random(7), products + rules
+    table = [[0.0] * width + [float(rng.randint(500, 2000))] for _ in range(rules)]
+    gain = [0.0] * (width + 1)
+    for i in range(rules):
+        table[i][products + i] = 1.0
+    for j in range(products):
+        for i in rng.sample(range(rules), uses):
+            table[i][j] = float(rng.randint(1, 9))
+            gain[j] += table[i][j]
+        gain[j] *= rng.uniform(0.8, 1.3)
+    table.append(gain)
+    basis, steps = list(range(products, width)), 0
+    frames = [([[v != 0 for v in line[:-1]] for line in table[:-1]], 0)]
+    while max(table[-1][:-1]) > 1e-9:
+        col = max(range(width), key=lambda j: table[-1][j])
+        row = min(
+            (i for i in range(rules) if table[i][col] > 1e-9),
+            key=lambda i: (table[i][-1] / table[i][col], basis[i]),
+        )
+        steps += sum(abs(line[col]) > 1e-9 for line in table[:-1])
+        pivot(table, basis, row, col)
+        frames.append(([[abs(v) > 1e-9 for v in line[:-1]] for line in table[:-1]], steps))
+    return frames
+
+
+@app.function(hide_code=True)
 def proof(steps, height=230):
     """A derivation to step through."""
     return mo.ui.anywidget(
-        FormulaAnimation(
-            steps=[{"tex": tex, "note": note} for tex, note in steps], height=height
-        )
+        FormulaAnimation(steps=[{"tex": tex, "note": note} for tex, note in steps], height=height)
     )
 
 
@@ -938,7 +1178,7 @@ def _():
                 )
             ),
             mo.md(
-                "**Not linear:** $x \\cdot y$, $x^2$, \"either A or B\", or \"whole cakes only\". "
+                '**Not linear:** $x \\cdot y$, $x^2$, "either A or B", or "whole cakes only". '
                 "Those need other solvers."
             ),
         ]
@@ -1586,6 +1826,7 @@ def _():
         return result;
     }
 
+    #ifndef SIMPLEX_NO_MAIN
     int main() {
         const LP bakery{
             .maximize = true,
@@ -1600,6 +1841,7 @@ def _():
         std::cout << names[static_cast<int>(best.status)] << ": profit " << best.value << '\n';
         for (double v : best.x) std::cout << v << '\n';
     }
+    #endif
     """).strip()
     # Each function on its own, by name.
     PARTS = {}
@@ -1690,7 +1932,9 @@ def _(TESTS, removed):
         [
             mo.md("**What is each part for? Remove one and rerun the tests.**"),
             removed,
-            mo.md("\n".join(["| Test | Expected | Got | |", "| :--- | :--- | :--- | :--- |", *_rows])),
+            mo.md(
+                "\n".join(["| Test | Expected | Got | |", "| :--- | :--- | :--- | :--- |", *_rows])
+            ),
             mo.callout(
                 mo.md(
                     f"{_failed} of {len(TESTS)} tests fail. *Inaccurate* means the final check, "
@@ -1725,19 +1969,640 @@ def _():
 
 
 @app.cell(hide_code=True)
-def _(CPP):
+def _():
+    mo.md(r"""
+    ## 6. The revised method: stop writing what nobody reads
+
+    Section 5's `pivot` rewrites every number of the table, yet a step only reads the gains, *one* column and the
+    amounts. So keep the original numbers and a short **recipe** instead. **Walk to the best plan again.**
+    """)
+    return
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.vstack(
+        [
+            mo.ui.anywidget(RevisedBoard(rules=story()[:3])),
+            mo.callout(
+                mo.md(
+                    r"**Full table = recipe × original numbers.** The recipe is $B^{-1}$, the inverse of the owners' columns. "
+                    "The choices are the same as in section 3, and so are the corners. Only the bookkeeping changes."
+                ),
+                kind="info",
+            ),
+        ]
+    )
+    return
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.ui.tabs(
+        {
+            "Why a recipe is enough": proof(
+                [
+                    (r"\text{pivot: mix the lines}", "scale a line, add multiples of it to others"),
+                    (r"T = R \, A", "mixing lines is multiplying from the left; all pivots together are one table R"),
+                    (r"R \, B = I", "B: the owners' columns of A. In T, each has a single 1"),
+                    (r"R = B^{-1}", "so the recipe is the inverse of B"),
+                    (r"T_j = B^{-1} A_j", "any column of the table, whenever we need it"),
+                ],
+                height=210,
+            ),
+            "Why prices give the gains": proof(
+                [
+                    (r"\text{gain}_j = c_j - c_B \, T_j", "profit of j, minus what the owners lose for it"),
+                    (r"= c_j - c_B \, (B^{-1} A_j)", "put the recipe in"),
+                    (r"= c_j - (c_B \, B^{-1}) \, A_j", "same product, other brackets"),
+                    (r"= c_j - y \, A_j", "y: one price per rule, worked out once for all columns"),
+                ],
+                height=210,
+            ),
+            "Remember a pivot as one column": proof(
+                [
+                    (r"d = B^{-1} A_j", "the new column, seen from here; it takes over line r"),
+                    (r"E \, d = e_r", "a pivot must turn d into a single 1, in line r"),
+                    (r"E \, e_i = e_i", "for every other line i: leave the other owners alone"),
+                    (r"E_r = (-d_1, \ldots, 1, \ldots, -d_m) / d_r", "so E is the identity, except for column r"),
+                    (r"B^{-1}_{\text{new}} = E \, B^{-1}", "store that column. The recipe is a list of them"),
+                ],
+                height=210,
+            ),
+            "Which work is saved?": mo.md("""
+            | One step needs | Table method | Revised method |
+            | :--- | :--- | :--- |
+            | gains | kept up to date in every pivot | prices, then profit − cost for each column |
+            | the entering column | read it | build it from the original: recipe × column |
+            | amounts | read them | kept up to date (one number per rule) |
+            | after choosing | **rewrite all numbers** | **add one column to the recipe's list** |
+
+            The rest stays: helpers, Bland's rule, and the checks for impossible and endless problems from section 4.
+            """),
+        }
+    )  # fmt: skip
+    return
+
+
+@app.cell(hide_code=True)
+def _():
+    new_product = mo.ui.anywidget(NewProduct())
+    return (new_product,)
+
+
+@app.cell(hide_code=True)
+def _(new_product):
+    _flour, _oven, _box, _profit = (Fraction(v) for v in new_product.value["recipe"])
+    _run = simplex(
+        lp_of(
+            [3, 4, _profit],
+            [
+                ("flour", [2, 1, _flour], "≤", 16),
+                ("oven", [1, 2, _oven], "≤", 14),
+                ("boxes", [0, 1, _box], "≤", 6),
+            ],
+        )
+    )
+    _endless = _run["status"] == "unbounded"
+    _better = _endless or _run["value"] > 34
+    mo.vstack(
+        [
+            mo.md(
+                "### Prices judge new products\nAt the best plan, a kilo of flour is worth 2/3, an oven hour 5/3, and a box nothing (two are left over). "
+                "**Drag to invent a pie**: its gain needs no table at all."
+            ),
+            new_product,
+            mo.callout(
+                mo.md(
+                    "**Solved again with pies: endless profit**, because a pie uses up nothing."
+                    if _endless
+                    else f"**Solved again with pies:** best profit {show(_run['value'])}"
+                    + (
+                        f", with {show(_run['x'][2])} pies. The prices were right."
+                        if _better
+                        else ", still 34. The prices were right: no pies."
+                    )
+                ),
+                kind="success" if _better else "info",
+            ),
+            mo.md(
+                "A free check: 16 · 2/3 + 14 · 5/3 + 6 · 0 = 34. The ingredients at these prices are worth exactly the best profit."
+            ),
+        ]
+    )
+    return
+
+
+@app.cell(hide_code=True)
+def _():
+    frames = fill_in()
+    pivots_done = mo.ui.slider(
+        0, len(frames) - 1, 1, value=0, label="pivots", show_value=True, full_width=True
+    )
+    return frames, pivots_done
+
+
+@app.cell(hide_code=True)
+def _(frames, pivots_done):
+    def _dots(mask, color):
+        cells = "".join(
+            f'<rect x="{5 * j}" y="{7 * i}" width="4" height="6"/>'
+            for i, line in enumerate(mask)
+            for j, on in enumerate(line)
+            if on
+        )
+        return f'<svg viewBox="0 0 360 168" style="width:100%;max-width:400px;border:1px solid {GREY}66" fill="{color}">{cells}</svg>'
+
+    _mask, _steps = frames[pivots_done.value]
+    _start, _now = sum(map(sum, frames[0][0])), sum(map(sum, _mask))
+    _size = len(_mask) * len(_mask[0])
+    mo.vstack(
+        [
+            mo.md(
+                "### The table fills up\nIn real problems most numbers are 0: a product uses a few ingredients out of hundreds. Here: 24 rules, 48 products, 3 ingredients each. **Pivot**, and watch the zeros vanish."
+            ),
+            pivots_done,
+            mo.Html(
+                '<div style="display:flex;flex-wrap:wrap;gap:18px">'
+                f'<div style="flex:1 1 300px"><b>Revised method</b>: original numbers, never changed{_dots(frames[0][0], GREEN)}'
+                f"<br>{_start} numbers, plus {_steps} in the recipe's list</div>"
+                f'<div style="flex:1 1 300px"><b>Table method</b>: the whole table{_dots(_mask, RED)}'
+                f"<br>{_now} of {_size} numbers aren't 0 ({100 * _now / _size:.0f}%)</div></div>"
+            ),
+            mo.md(
+                "The recipe's list grows with every pivot, so the solver now and then **rebuilds** it from the owners' original columns. That keeps it short, and rounding errors start again from zero."
+            ),
+        ]
+    )
+    return
+
+
+@app.cell(hide_code=True)
+def _():
+    REVISED = dedent(r"""
+    // revised.cpp: the revised simplex method. It uses the types and checks of simplex.cpp.
+    // Build and run: g++ -std=c++20 -O2 -Wall revised.cpp -o revised && ./revised
+    #ifndef SIMPLEX_NO_MAIN
+    #define SIMPLEX_NO_MAIN
+    #endif
+    #include "simplex.cpp"
+
+    #include <algorithm>
+    #include <numeric>
+    #include <utility>
+
+    struct Entry { int row; double value; };
+    using Column = std::vector<Entry>;  // only the numbers that aren't zero
+
+    struct Problem {
+        std::vector<Column> columns;  // the original numbers: never changed
+        std::vector<double> amounts;
+        std::vector<int> column_of;   // where each original variable starts
+        std::vector<int> start;       // the first owner of each line
+        int real = 0;                 // columns before the helpers
+    };
+
+    // One pivot, remembered as a thin matrix: the identity, except for column `row`.
+    struct Step { int row; double pivot; Column others; };
+
+    // Which column answers for each line, and how to see the problem from there.
+    class Basis {
+    public:
+        explicit Basis(std::vector<int> owners) : owner(std::move(owners)) {}
+
+        // v becomes (basis inverse) * v: apply the steps from first to last.
+        void forward(std::vector<double>& v) const {
+            for (const Step& s : steps) {
+                const double f = v[s.row];
+                if (f == 0) continue;
+                v[s.row] = f * s.pivot;
+                for (const Entry& e : s.others) v[e.row] += f * e.value;
+            }
+        }
+
+        // v becomes v * (basis inverse): the same steps, from last to first.
+        void backward(std::vector<double>& v) const {
+            for (auto s = steps.rbegin(); s != steps.rend(); ++s) {
+                double sum = v[s->row] * s->pivot;
+                for (const Entry& e : s->others) sum += v[e.row] * e.value;
+                v[s->row] = sum;
+            }
+        }
+
+        // Column `col`, which looks like d from here, takes over line `row`.
+        void replace(int row, int col, const std::vector<double>& d) {
+            Step s{row, 1 / d[row], {}};
+            for (int i = 0; i < static_cast<int>(d.size()); ++i)
+                if (i != row && std::abs(d[i]) > DROP) s.others.push_back({i, -d[i] / d[row]});
+            if (s.pivot != 1 || !s.others.empty()) steps.push_back(std::move(s));
+            owner[row] = col;
+        }
+
+        // Forget the long history: one fresh step per column, thin columns first.
+        bool rebuild(const Problem& P) {
+            std::vector<int> todo = owner;
+            std::stable_sort(todo.begin(), todo.end(), [&](int a, int b) {
+                return P.columns[a].size() < P.columns[b].size();
+            });
+            steps.clear();
+            std::vector<char> taken(owner.size(), false);
+            for (const int col : todo) {
+                std::vector<double> d(owner.size(), 0.0);
+                for (const Entry& e : P.columns[col]) d[e.row] = e.value;
+                forward(d);
+                int row = -1;  // the free line with the largest number: safest to divide by
+                for (int i = 0; i < static_cast<int>(d.size()); ++i)
+                    if (!taken[i] && (row < 0 || std::abs(d[i]) > std::abs(d[row]))) row = i;
+                if (std::abs(d[row]) <= EPS) return false;  // rounding has ruined this basis
+                taken[row] = true;
+                replace(row, col, d);
+            }
+            return true;
+        }
+
+        std::vector<int> owner;
+        std::vector<Step> steps;
+
+    private:
+        static constexpr double DROP = 1e-14;  // leftovers of rounding
+    };
+
+    // Like standardize, but it writes down only the numbers that aren't zero.
+    Problem to_columns(const LP& lp) {
+        Problem P;
+        const int m = lp.rules.size();
+        std::vector<double> sign(m);
+        for (int i = 0; i < m; ++i) {
+            sign[i] = lp.rules[i].b < 0 ? -1 : 1;
+            P.amounts.push_back(sign[i] * lp.rules[i].b);
+        }
+        for (size_t j = 0; j < lp.c.size(); ++j) {
+            Column up, down;
+            for (int i = 0; i < m; ++i) {
+                const double a = sign[i] * lp.rules[i].a[j];
+                if (a == 0) continue;
+                up.push_back({i, a});
+                down.push_back({i, -a});
+            }
+            P.column_of.push_back(P.columns.size());
+            P.columns.push_back(up);
+            if (!lp.is_free.empty() && lp.is_free[j]) P.columns.push_back(down);
+        }
+        P.start.assign(m, -1);
+        for (int i = 0; i < m; ++i) {
+            if (lp.rules[i].sense == Sense::Equal) continue;
+            const double a = sign[i] * (lp.rules[i].sense == Sense::LessEqual ? 1 : -1);
+            if (a > 0) P.start[i] = P.columns.size();
+            P.columns.push_back({{i, a}});
+        }
+        P.real = P.columns.size();
+        for (int i = 0; i < m; ++i) {
+            if (P.start[i] >= 0) continue;
+            P.start[i] = P.columns.size();
+            P.columns.push_back({{i, 1.0}});
+        }
+        return P;
+    }
+
+    // What is one more unit of each rule's amount worth, at this corner?
+    std::vector<double> prices(const Basis& B, const std::vector<double>& goal) {
+        std::vector<double> y(B.owner.size());
+        for (size_t i = 0; i < y.size(); ++i) y[i] = goal[B.owner[i]];
+        B.backward(y);
+        return y;
+    }
+
+    // The gain of a column: its profit, minus what it uses up at those prices.
+    double gain_of(const Column& column, double profit, const std::vector<double>& y) {
+        for (const Entry& e : column) profit -= y[e.row] * e.value;
+        return profit;
+    }
+
+    // How a column looks from this corner: the only column of the table we ever build.
+    std::vector<double> seen_from(const Basis& B, const Column& column) {
+        std::vector<double> d(B.owner.size(), 0.0);
+        for (const Entry& e : column) d[e.row] = e.value;
+        B.forward(d);
+        return d;
+    }
+
+    Status walk(const Problem& P, const std::vector<double>& goal, Basis& B,
+                std::vector<double>& amounts, int rebuild_after = 64) {
+        bool stuck = false;
+        std::vector<char> owns(P.columns.size(), false);
+        for (const int j : B.owner) owns[j] = true;
+        size_t fresh = B.steps.size();
+        for (int step = 0; step < MAX_STEPS; ++step) {
+            if (B.steps.size() >= fresh + rebuild_after) {
+                if (!B.rebuild(P)) return Status::Inaccurate;
+                amounts = P.amounts;
+                B.forward(amounts);  // fresh amounts too: rounding errors start again from zero
+                fresh = B.steps.size();
+            }
+            const std::vector<double> y = prices(B, goal);
+            int col = -1;
+            double best = EPS;
+            for (int j = 0; j < P.real; ++j) {
+                if (owns[j]) continue;
+                const double gain = gain_of(P.columns[j], goal[j], y);
+                if (gain <= best) continue;
+                col = j;
+                best = gain;
+                if (stuck) break;  // Bland's rule: the first one that helps
+            }
+            if (col < 0) return Status::Optimal;
+
+            const std::vector<double> d = seen_from(B, P.columns[col]);
+            int row = -1;
+            double least = std::numeric_limits<double>::infinity();
+            for (int i = 0; i < static_cast<int>(d.size()); ++i) {
+                if (d[i] <= EPS) continue;
+                const double ratio = std::max(amounts[i], 0.0) / d[i];
+                const bool tie = std::abs(ratio - least) <= EPS;
+                if ((!tie && ratio < least) || (tie && B.owner[i] < B.owner[row])) {
+                    row = i;
+                    least = ratio;
+                }
+            }
+            if (row < 0) return Status::Unbounded;
+
+            stuck = amounts[row] <= EPS;
+            for (size_t i = 0; i < d.size(); ++i) amounts[i] -= least * d[i];
+            amounts[row] = least;
+            owns[B.owner[row]] = false;
+            owns[col] = true;
+            B.replace(row, col, d);
+        }
+        return Status::StepLimit;
+    }
+
+    // Swap idle helpers for real columns. If there is none, the rule repeats others: every column
+    // shows a 0 in that line, so the helper stays at 0 and does no harm.
+    void swap_idle_helpers(const Problem& P, Basis& B, std::vector<double>& amounts) {
+        std::vector<char> owns(P.columns.size(), false);
+        for (const int j : B.owner) owns[j] = true;
+        for (size_t i = 0; i < B.owner.size(); ++i) {
+            if (B.owner[i] < P.real) continue;
+            std::vector<double> line(B.owner.size(), 0.0);
+            line[i] = 1;
+            B.backward(line);  // one line of the inverse
+            int best = -1;
+            double size = 1e-7;
+            for (int j = 0; j < P.real; ++j) {
+                if (owns[j]) continue;
+                const double a = std::abs(gain_of(P.columns[j], 0, line));
+                if (a > size) best = j, size = a;
+            }
+            if (best < 0) continue;
+            B.replace(i, best, seen_from(B, P.columns[best]));
+            owns[best] = true;
+            amounts[i] = 0;
+        }
+    }
+
+    Result solve_revised(const LP& lp, int rebuild_after = 64) {
+        check_input(lp);
+        const Problem P = to_columns(lp);
+        Basis B(P.start);
+        std::vector<double> amounts = P.amounts;
+
+        std::vector<double> goal(P.columns.size(), 0.0);
+        double helpers = 0;
+        for (size_t i = 0; i < P.start.size(); ++i)
+            if (P.start[i] >= P.real) goal[P.start[i]] = -1, helpers += amounts[i];
+        Status status = walk(P, goal, B, amounts, rebuild_after);
+        if (status != Status::Optimal) return {status};
+        double left = 0;
+        for (size_t i = 0; i < amounts.size(); ++i)
+            if (B.owner[i] >= P.real) left += amounts[i];
+        if (left > EPS * (1 + helpers)) return {Status::Infeasible};
+        swap_idle_helpers(P, B, amounts);
+
+        const double sign = lp.maximize ? 1 : -1;
+        std::fill(goal.begin(), goal.end(), 0.0);
+        for (size_t j = 0; j < lp.c.size(); ++j) {
+            goal[P.column_of[j]] = sign * lp.c[j];
+            if (!lp.is_free.empty() && lp.is_free[j]) goal[P.column_of[j] + 1] = -sign * lp.c[j];
+        }
+        status = walk(P, goal, B, amounts, rebuild_after);
+        if (status != Status::Optimal) return {status};
+
+        std::vector<double> column(P.columns.size(), 0.0);
+        for (size_t i = 0; i < amounts.size(); ++i) column[B.owner[i]] = amounts[i];
+        Result result{status};
+        for (size_t j = 0; j < lp.c.size(); ++j) {
+            const int k = P.column_of[j];
+            const bool is_free = !lp.is_free.empty() && lp.is_free[j];
+            result.x.push_back(is_free ? column[k] - column[k + 1] : column[k]);
+            result.value += lp.c[j] * result.x[j];
+        }
+        if (!obeys_rules(lp, result.x)) result.status = Status::Inaccurate;
+        return result;
+    }
+
+    #ifndef REVISED_NO_MAIN
+    int main() {
+        const LP bakery{
+            .maximize = true,
+            .c = {3, 4},
+            .rules = {{{2, 1}, Sense::LessEqual, 16},     // flour
+                      {{1, 2}, Sense::LessEqual, 14},     // oven
+                      {{0, 1}, Sense::LessEqual, 6},      // boxes
+                      {{1, 1}, Sense::GreaterEqual, 3}},  // order
+        };
+        const Result table = solve(bakery), revised = solve_revised(bakery);
+        std::cout << "table:   profit " << table.value << '\n';
+        std::cout << "revised: profit " << revised.value << '\n';
+        for (double v : revised.x) std::cout << v << '\n';
+    }
+    #endif
+    """).strip()
+    return (REVISED,)
+
+
+@app.cell(hide_code=True)
+def _(REVISED):
+    mo.vstack(
+        [
+            mo.md(
+                "### The revised solver in C++\nIt reuses the problem type and the checks from section 5. The recipe is never written out: `forward` and `backward` apply its list of steps."
+            ),
+            mo.ui.tabs(
+                {
+                    "Store": mo.md(
+                        "Only the numbers that aren't zero, column by column.\n\n"
+                        + cpp_part(REVISED, "struct Problem {")
+                        + "\n\n```cpp\nstruct Entry { int row; double value; };\nusing Column = std::vector<Entry>;  // only the numbers that aren't zero\n\n// One pivot, remembered as a thin matrix: the identity, except for column `row`.\nstruct Step { int row; double pivot; Column others; };\n```"
+                    ),
+                    "Apply the recipe": mo.md(
+                        "$E_k \\cdots E_2 E_1 v$ starts with the oldest step. From the left, $v E_k \\cdots E_1$ starts with the newest.\n\n"
+                        + cpp_part(REVISED, "void forward(", "void backward(")
+                    ),
+                    "Prices and one column": mo.md(
+                        "The questions of every step: what are the prices, and how does one column look from here?\n\n"
+                        + cpp_part(
+                            REVISED,
+                            "std::vector<double> prices(",
+                            "double gain_of(",
+                            "std::vector<double> seen_from(",
+                        )
+                    ),
+                    "Pivot": mo.md(
+                        "Compare with section 5's `pivot`: no loop over the columns.\n\n"
+                        + cpp_part(REVISED, "void replace(")
+                    ),
+                    "Rebuild": mo.md(
+                        "Start again with an empty list and let each owner take over a line. Thin columns first, so that few numbers appear.\n\n"
+                        + cpp_part(REVISED, "bool rebuild(")
+                    ),
+                    "The loop": mo.md(
+                        "Prices, gains, one column, first to run out, replace.\n\n"
+                        + cpp_part(REVISED, "Status walk(")
+                    ),
+                }
+            ),
+        ]
+    )
+    return
+
+
+@app.cell(hide_code=True)
+def _():
+    _race = pd.DataFrame(
+        [
+            {"products": n, "method": m, "ms": t}
+            for n, table, revised in [
+                (100, 0.71, 0.59),
+                (1000, 32.79, 17.06),
+                (10000, 791.96, 97.86),
+                (40000, 4230.73, 243.70),
+            ]
+            for m, t in (("table", table), ("revised", revised))
+        ]
+    )
+    _lines = alt.Chart(_race).encode(
+        x=alt.X(
+            "products:Q",
+            scale=alt.Scale(type="log", domain=[80, 60000]),
+            axis=alt.Axis(values=[100, 1000, 10000], format=","),
+        ),
+        y=alt.Y(
+            "ms:Q",
+            scale=alt.Scale(type="log", domain=[0.3, 10000]),
+            axis=alt.Axis(values=[1, 10, 100, 1000, 10000], format=","),
+            title="time (ms)",
+        ),
+        color=alt.Color(
+            "method:N",
+            scale=alt.Scale(domain=["table", "revised"], range=[RED, GREEN]),
+            legend=alt.Legend(title=None, orient="top"),
+        ),
+        tooltip=["method", alt.Tooltip("products:Q", format=","), "ms"],
+    )
+    mo.vstack(
+        [
+            mo.md("### Is it faster?\nRandom bakeries with 100 ingredients; each product uses 3 of them."),
+            mo.hstack(
+                [
+                    (_lines.mark_line(strokeWidth=2) + _lines.mark_point(filled=True, size=60, opacity=1)).properties(width=330, height=230),
+                    mo.md("""
+                    | Problem | Table | Revised |
+                    | :--- | ---: | ---: |
+                    | 10 ingredients, 30 products | **0.009 ms** | 0.020 ms |
+                    | 100, 300 | 6.8 ms | 8.3 ms |
+                    | 100, 300, *each uses 30* | **5.6 ms** | 12.6 ms |
+                    | 100, 40,000 | 4,231 ms | **244 ms** |
+                    | 600, 1,800 | 11,697 ms | **3,157 ms** |
+                    """),
+                ],
+                gap=2, align="center", justify="start",
+            ),
+            mo.callout(
+                mo.md("**Not always.** For small problems, or when products use many ingredients, the simple table wins. The revised method wins when there are many columns and most numbers are 0, which is how most large real problems look."),
+                kind="success",
+            ),
+            mo.md("*GCC 15.2, `-O3 -march=native`, one thread of an AMD EPYC 7601.*"),
+            mo.accordion(
+                {
+                    "How often to rebuild, and what large solvers add": mo.md("""
+                    400 ingredients, 1,200 products:
+
+                    | Rebuild after | 1 pivot | 16 | 64 | 256 | never |
+                    | :--- | ---: | ---: | ---: | ---: | ---: |
+                    | time | 15.1 s | 1.4 s | **0.8 s** | 1.0 s | 10.7 s |
+                    | worst rule broken by | 5 · 10⁻¹² | 4 · 10⁻¹² | 8 · 10⁻¹² | 5 · 10⁻¹² | 1 · 10⁻¹⁰ |
+
+                    Too often wastes work; never makes the list long and lets rounding errors grow.
+
+                    Large solvers keep the same idea and improve every part:
+
+                    - **A better recipe:** split $B$ into two triangular tables (*LU*) and update those, which stays emptier ([Forrest and Tomlin, 1972](https://doi.org/10.1007/BF01584548)). The list of steps used here is older ([Dantzig and Orchard-Hays, 1954](https://doi.org/10.1090/S0025-5718-1954-0061469-8)).
+                    - **Fewer prices:** check only some of the columns in each step, or let a smaller problem invent the next column (*column generation*: the pie above).
+                    - **Better choices:** pick the column by gain per distance walked (*steepest edge*), not by gain alone.
+                    """)
+                }
+            ),
+        ]
+    )  # fmt: skip
+    return
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.ui.anywidget(
+        MatchingWidget(
+            question="The revised method: what is each thing for?",
+            left=[
+                "Prices",
+                "The recipe times one column",
+                "The list of steps",
+                "Rebuilding",
+                "Storing only numbers that aren't 0",
+            ],
+            right=[
+                "finding every gain without the table",
+                "seeing which rule runs out first",
+                "remembering all pivots so far",
+                "short work and fresh rounding",
+                "using that products need few ingredients",
+            ],
+            correct_matches={0: 0, 1: 1, 2: 2, 3: 3, 4: 4},
+        )
+    )
+    return
+
+
+@app.cell(hide_code=True)
+def _(CPP, REVISED):
     mo.vstack(
         [
             mo.md(
                 "**Take it home.** Compiled with GCC and Clang; it agreed with the open-source "
-                "solver HiGHS on 3,000 small random problems. The page itself runs a Python copy."
+                "solver HiGHS on 3,000 small random problems. The page itself runs a Python copy. "
+                "The revised solver agreed with HiGHS on another 3,000, and on 12 with up to 750 products."
             ),
             mo.md(
                 "```bash\ng++ -std=c++20 -O2 -Wall simplex.cpp -o simplex && ./simplex\n"
                 "# optimal: profit 34\n# 6\n# 4\n```"
             ),
-            mo.download(CPP.encode(), filename="simplex.cpp", label="Download simplex.cpp"),
-            mo.accordion({"Read the whole file": mo.md(f"```cpp\n{CPP}\n```")}),
+            mo.md(
+                "The revised solver needs both files in one folder:\n\n```bash\ng++ -std=c++20 -O2 -Wall revised.cpp -o revised && ./revised\n```"
+            ),
+            mo.hstack(
+                [
+                    mo.download(CPP.encode(), filename="simplex.cpp", label="Download simplex.cpp"),
+                    mo.download(
+                        REVISED.encode(), filename="revised.cpp", label="Download revised.cpp"
+                    ),
+                ],
+                justify="start",
+            ),
+            mo.accordion(
+                {
+                    "Read all of simplex.cpp": mo.md(f"```cpp\n{CPP}\n```"),
+                    "Read all of revised.cpp": mo.md(f"```cpp\n{REVISED}\n```"),
+                }
+            ),
             mo.md(
                 "Good for learning and small problems. For real work use a library such as "
                 "[HiGHS](https://highs.dev), which copes with huge and badly scaled ones. "
