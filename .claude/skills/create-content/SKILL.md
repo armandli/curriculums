@@ -13,7 +13,7 @@ Build one published-quality lesson about:
 If the line above is empty, take the topic from the conversation, or ask for it.
 
 The content and technical rules in the repository's `CLAUDE.md` apply. Read
-`notebooks/machine-learning/gradient_descent.py` first: match its format and its density.
+`notebooks/machine-learning/muon_optimizer.py` first: match its format and its density.
 Decide scope, level and examples yourself. Ask only if the topic itself is ambiguous. For a paper,
 read the paper before planning; never explain it from memory.
 

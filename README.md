@@ -18,12 +18,12 @@ uv run scripts/build.py                   # build the public site into site/
 uv run python -m http.server -d site      # preview it at http://localhost:8000
 ```
 
-`uv run scripts/build.py gradient` builds only the notebooks whose path contains "gradient".
+`uv run scripts/build.py muon` builds only the notebooks whose path contains "muon".
 
 ## Add a notebook
 
 1. Create `notebooks/<subject>/<name>.py`. The subjects are listed in `scripts/build.py`. The
-   [gradient descent notebook](notebooks/machine-learning/gradient_descent.py) is a worked example.
+   [Muon optimizer notebook](notebooks/machine-learning/muon_optimizer.py) is a worked example.
 2. Start the file with its packages and its entry on the index page:
 
    ```python

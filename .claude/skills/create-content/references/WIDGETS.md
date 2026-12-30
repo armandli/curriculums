@@ -65,8 +65,8 @@ ConceptMapWidget(
 
 Write one whenever the best interaction is with the idea itself and nothing above does it: folding
 a tree, swapping array cells, rotating a vector and seeing its projection, routing packets.
-Define it in the notebook with `@app.class_definition(hide_code=True)`; `DragOnCurve` in
-`gradient_descent.py` is a complete example, and the `marimo-anywidget` skill has the details.
+Define it in the notebook with `@app.class_definition(hide_code=True)`; `Levels` in
+`muon_optimizer.py` (with the shared `BASE` and `BASE_CSS`) is a complete example, and the `marimo-anywidget` skill has the details.
 
 - Do the drawing and dragging in JavaScript, and sync only the few values Python needs.
 - Python computes, the widget displays: keep the maths being taught in Python, in one place.

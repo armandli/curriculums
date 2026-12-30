@@ -69,7 +69,22 @@ mo.hstack([proof, _chart], widths=[3, 2])
 `step` goes up to `len(steps)`, one past the last line, because a final spotlight frame repeats
 the result. Clamp it as above, or pass `spotlight=False`.
 
-If all the earlier lines must stay visible, use the slider version in `gradient_descent.py`.
+If all the earlier lines must stay visible, reveal them with a slider. Create it in one cell:
+
+```python
+proof_step = mo.ui.slider(1, 3, 1, value=1, label="reveal proof", show_value=True)
+```
+
+Show the lines in another:
+
+```python
+_lines = [
+    r"\text{slope:}\quad f'(x) = a x",
+    r"\text{one step:}\quad x_{t+1} = x_t - \eta a x_t = (1 - \eta a)\,x_t",
+    r"\text{after } t \text{ steps:}\quad x_t = (1 - \eta a)^t\,x_0",
+]
+mo.vstack([proof_step, *[mo.md(f"$${_line}$$") for _line in _lines[: proof_step.value]]])
+```
 
 ## How the formulas connect
 
