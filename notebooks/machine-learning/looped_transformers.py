@@ -237,14 +237,17 @@ with app.setup:
             self.net, self.passes = copy.deepcopy(trained), passes
             self.gate = nn.Parameter(torch.zeros(trained.head.in_features))
 
-        def forward(self, to, passes=None):
-            net = self.net
+        def forward(self, to, passes=None, learn_from=None, every=False):
+            """learn_from=k: learning travels back through the last k passes only. every=True: scores after all passes."""
+            net, passes, seen, h = self.net, passes or self.passes, [], None
             first, second = net.blocks
             start = first(net.name(torch.arange(N)) + net.note(to))
-            h = second(start)
-            for _ in range((passes or self.passes) - 1):
-                h = second(start + self.gate * (h - start))  # the input again, plus a gated message
-            return net.head(net.final(net.between(h)))
+            for t in range(passes):
+                if t and t == passes - (learn_from or 0):
+                    h = h.detach()
+                h = second(start + self.gate * (h - start) if t else start)  # the input again, plus a gated message
+                seen.append(net.head(net.final(net.between(h))))
+            return seen if every else seen[-1]
 
 
     @torch.no_grad()
@@ -535,6 +538,116 @@ class Unroll(anywidget.AnyWidget):
     passes = traitlets.Int(3).tag(sync=True)
 
 
+@app.class_definition(hide_code=True)
+class Surgery(anywidget.AnyWidget):
+    """Choose which layers of a real, ordinary language model run twice."""
+
+    _esm = (
+        BASE
+        + r"""
+    const LOSS = [5.735,11.149,11.699,11.174,10.837,11.007,10.468,9.808,10.347,9.786,10.312,7.85,7.482,7.299,7.232,6.636,6.519,6.146,5.991,5.729,5.191,4.782,4.571,4.46,5.305,5.351,5.336,5.577,6.02,8.279,5.187,5.686,5.47,5.348,5.276,5.177,4.806,4.925,5.361,4.153,4.049,4.005,3.949,3.932,4.062,4.128,4.146,4.071,4.087,4.038,4.165,4.149,4.215,5.325,5.408,5.392,5.625,6.005,7.706,3.443,3.481,3.515,3.535,3.574,3.512,3.586,3.703,3.725,3.55,3.556,3.559,3.56,3.633,3.662,3.708,3.664,3.702,3.744,3.869,3.954,4.167,5.396,5.521,5.474,5.69,5.968,7.723,3.44,3.53,3.599,3.618,3.517,3.545,3.649,3.598,3.543,3.542,3.56,3.558,3.595,3.623,3.671,3.628,3.667,3.721,3.84,3.942,4.209,5.468,5.569,5.48,5.676,5.947,7.575,3.524,3.567,3.594,3.497,3.53,3.637,3.584,3.522,3.521,3.531,3.533,3.571,3.593,3.633,3.604,3.641,3.7,3.818,3.932,4.194,5.494,5.614,5.538,5.712,6.078,7.406,3.462,3.479,3.465,3.511,3.625,3.562,3.508,3.507,3.512,3.52,3.55,3.569,3.603,3.581,3.624,3.683,3.798,3.912,4.16,5.557,5.709,5.626,5.891,6.249,7.382,3.454,3.45,3.498,3.63,3.555,3.482,3.484,3.49,3.504,3.533,3.55,3.581,3.563,3.602,3.658,3.766,3.881,4.127,5.439,5.564,5.474,5.747,6.146,7.277,3.404,3.491,3.648,3.542,3.483,3.481,3.485,3.498,3.514,3.529,3.56,3.546,3.584,3.647,3.751,3.866,4.108,5.352,5.485,5.412,5.668,6.073,7.197,3.454,3.636,3.512,3.496,3.483,3.488,3.497,3.498,3.512,3.542,3.528,3.57,3.638,3.743,3.851,4.079,5.545,5.655,5.577,5.818,6.246,7.181,3.924,3.803,3.5,3.465,3.476,3.485,3.482,3.494,3.526,3.513,3.563,3.63,3.74,3.862,4.137,5.915,5.913,5.735,5.809,6.104,7.115,3.463,3.47,3.456,3.464,3.471,3.476,3.49,3.514,3.497,3.556,3.621,3.736,3.856,4.092,5.612,5.612,5.507,5.674,6.004,7.033,3.435,3.431,3.439,3.437,3.455,3.473,3.495,3.484,3.544,3.603,3.733,3.851,4.052,5.067,5.079,5.011,5.174,5.563,6.939,3.396,3.42,3.418,3.453,3.465,3.497,3.48,3.537,3.585,3.714,3.825,4.01,4.844,4.872,4.812,4.974,5.252,6.668,3.408,3.412,3.442,3.452,3.477,3.459,3.518,3.564,3.689,3.811,3.989,4.769,4.794,4.719,4.905,5.143,6.491,3.377,3.428,3.435,3.466,3.445,3.509,3.551,3.674,3.785,3.941,4.587,4.591,4.513,4.648,4.864,6.221,3.422,3.431,3.465,3.447,3.501,3.531,3.659,3.761,3.884,4.649,4.666,4.55,4.607,4.751,6.003,3.384,3.414,3.41,3.469,3.511,3.607,3.701,3.818,4.476,4.416,4.308,4.381,4.54,5.874,3.386,3.405,3.469,3.505,3.578,3.68,3.825,4.368,4.306,4.226,4.298,4.424,5.784,3.399,3.472,3.5,3.576,3.691,3.846,4.213,4.182,4.143,4.24,4.384,5.723,3.47,3.471,3.552,3.646,3.732,4.013,4.028,4.018,4.143,4.284,5.579,3.402,3.482,3.583,3.685,3.912,3.944,3.949,4.071,4.199,5.658,3.478,3.599,3.664,3.827,3.874,3.888,3.999,4.103,5.59,3.49,3.57,3.708,3.751,3.772,3.865,3.963,5.492,3.49,3.641,3.684,3.709,3.792,3.885,5.462,3.607,3.663,3.666,3.741,3.831,5.284,3.445,3.519,3.628,3.753,5.317,3.441,3.568,3.712,5.427,3.5,3.657,5.665,3.528,5.715,4.846];
+    export default { render({ model, el }) {
+      const box = div("pg"), svg = make("svg", { viewBox: "0 0 740 380" }), say = div("say"), N = 30, W = 23.6, X = i => 16 + i * W, B0 = 3.327; box.append(svg, say); el.append(box);
+      const at = (a, b) => LOSS[a * N - a * (a - 1) / 2 + b - a], tint = v => { const t = clamp((v - B0) / 3, 0, 1), m = [[21, 168, 138], [224, 68, 46]]; return `rgb(${m[0].map((c, i) => Math.round(c + (m[1][i] - c) * t))})`; };
+      const live = make("g"), map = make("g"), hands = make("g"); svg.append(make("text", { x: 16, y: 16, class: "big" }, "The model's 30 layers. Drag the two ends of the loop."), live, map, hands);
+      const put = (a, b) => { a = clamp(Math.round(a), 0, N - 1); b = clamp(Math.round(b), 0, N - 1); if (a > b) return; model.set("first", a); model.set("last", b); model.save_changes(); };
+      const ends = ["first", "last"].map(k => { const c = make("circle", { cy: 90, r: 9, fill: C.loop, class: "handle", tabindex: 0, role: "slider", "aria-label": `${k} looped layer` }), go = v => k === "first" ? put(Math.min(v, model.get("last")), model.get("last")) : put(model.get("first"), Math.max(v, model.get("first"))); hands.append(c); follow(svg, c, x => go((x - 16) / W - .5)); arrows(c, (dx, dy) => go(model.get(k) + Math.sign(dx + dy))); return c; });
+      const S = 7.6, MX = 50, MY = 128; for (let a = 0; a < N; a++) for (let b = a; b < N; b++) map.append(make("rect", { x: MX + b * S, y: MY + a * S, width: S - .6, height: S - .6, fill: tint(at(a, b)) }));
+      const hit = make("rect", { x: MX, y: MY, width: N * S, height: N * S, fill: "transparent", style: "cursor:crosshair;touch-action:none" }), ring = make("rect", { width: S + 3, height: S + 3, fill: "none", stroke: C.loop, "stroke-width": 3, "pointer-events": "none" }); map.append(hit, ring); follow(svg, hit, (x, y) => { const a = Math.floor((y - MY) / S), b = Math.floor((x - MX) / S); if (a <= b) put(a, b); });
+      svg.append(make("text", { x: MX + 114, y: 370, "text-anchor": "middle" }, "last looped layer, 1 to 30 →"), make("text", { x: 38, y: 242, transform: "rotate(-90 38 242)", "text-anchor": "middle" }, "← first looped layer"));
+      const draw = () => { const a = model.get("first"), b = model.get("last"), v = at(a, b); live.replaceChildren(); for (let i = 0; i < N; i++) { const on = i >= a && i <= b; live.append(make("rect", { x: X(i), y: 44, width: W - 3, height: 30, rx: 4, fill: on ? C.loop : C.old, "fill-opacity": on ? .8 : .35 }), make("text", { x: X(i) + (W - 3) / 2, y: 63, "text-anchor": "middle", class: "ink2", style: "font-size:11px" }, i + 1)); }
+        const l = X(a) + 10, r = X(b) + 10; live.append(make("path", { d: `M${r},42 C${r},22 ${l},22 ${l},42`, fill: "none", stroke: C.loop, "stroke-width": 2.5 }), make("polygon", { points: path([[l, 43], [l - 5, 34], [l + 5, 34]]), fill: C.loop })); ends[0].setAttribute("cx", l - (a === b ? 6 : 0)); ends[1].setAttribute("cx", r + (a === b ? 6 : 0)); ring.setAttribute("x", MX + b * S - 2); ring.setAttribute("y", MY + a * S - 2);
+        const bar = (y, t, u, c) => live.append(make("text", { x: 330, y: y - 7 }, t), make("rect", { x: 330, y, width: 26 * u, height: 22, rx: 4, fill: c }), make("text", { x: 338 + 26 * u, y: y + 16, class: "big" }, u.toFixed(2))); live.append(make("text", { x: 330, y: 136, class: "big" }, "Error on unseen text (lower is better)")); bar(172, "every layer once", B0, C.old); bar(228, a === b ? `layer ${a + 1} twice` : `layers ${a + 1} to ${b + 1} twice`, v, tint(v));
+        live.append(make("text", { x: 330, y: 282 }, `As unsure as guessing among ${Math.round(Math.exp(v)).toLocaleString("en")} equally likely tokens;`), make("text", { x: 330, y: 299 }, `the untouched model: ${Math.round(Math.exp(B0))}.`)); [["harmless", B0], ["broken", B0 + 3]].forEach(([t, u], i) => live.append(make("rect", { x: 330 + i * 100, y: 322, width: 13, height: 13, rx: 3, fill: tint(u) }), make("text", { x: 349 + i * 100, y: 333 }, t)));
+        say.innerHTML = a === 0 ? "<b>The first layer can't go twice.</b> It expects raw words, and now gets finished thoughts." : v < 3.7 ? "<b>Little damage, but no gain either.</b> These layers can read their own output, so this is a good place to start training a loop." : v < 4.5 ? "<b>Some damage.</b> A shorter stretch in the middle is a better starting point." : b > 23 ? "<b>Broken.</b> The last layers prepare the next word, and that isn't what earlier layers expect to read." : "<b>Broken.</b> The first layers of this loop get something they never saw in training."; };
+      return listen(model, ["first", "last"], draw);
+    } };
+    """
+    )
+    _css = BASE_CSS
+    first = traitlets.Int(3).tag(sync=True)
+    last = traitlets.Int(28).tag(sync=True)
+
+
+@app.class_definition(hide_code=True)
+class Recipe(anywidget.AnyWidget):
+    """Measured results of ten ways to train the converted model."""
+
+    _esm = (
+        BASE
+        + r"""
+    const RUNS = {"fixed4|last|None":[0.771,0.939,0.994,0.9995,0.999,0.998,0.996,0.994,0.9915,0.989,0.986,0.984,0.981,0.979,0.977,0.975],"random|last|None":[0.7775,0.9235,0.965,0.975,0.9765,0.976,0.9745,0.974,0.972,0.9715,0.971,0.97,0.9695,0.969,0.969,0.969],"fixed4|every|None":[0.8375,0.9065,0.9135,0.9105,0.9065,0.903,0.9015,0.9,0.899,0.899,0.898,0.898,0.898,0.898,0.898,0.898],"random|every|None":[0.855,0.8855,0.887,0.8865,0.886,0.8855,0.885,0.885,0.885,0.885,0.885,0.885,0.885,0.885,0.885,0.885],"fixed4|last|2":[0.7645,0.925,0.988,0.997,0.996,0.992,0.9875,0.9825,0.977,0.9715,0.966,0.961,0.957,0.9535,0.95,0.9465],"random|last|2":[0.793,0.922,0.9405,0.9425,0.94,0.9375,0.9345,0.9325,0.9315,0.93,0.9295,0.9295,0.929,0.9285,0.9285,0.9285],"random|last|4":[0.7805,0.926,0.962,0.9705,0.9715,0.971,0.9685,0.9675,0.9665,0.9655,0.9645,0.9635,0.9635,0.9635,0.9625,0.9625],"fixed4|every|2":[0.8515,0.8935,0.8945,0.8915,0.89,0.888,0.8875,0.8875,0.8875,0.8875,0.8875,0.8875,0.8875,0.887,0.887,0.887],"random|every|2":[0.8575,0.884,0.885,0.884,0.883,0.883,0.883,0.883,0.883,0.883,0.883,0.883,0.883,0.883,0.883,0.883],"random|every|4":[0.8565,0.8845,0.886,0.885,0.884,0.884,0.8835,0.8835,0.8835,0.8835,0.8835,0.8835,0.8835,0.8835,0.8835,0.8835]};
+    export default { render({ model, el }) {
+      const box = div("pg"), svg = make("svg", { viewBox: "0 0 740 272" }), say = div("say"); const set = (k, v) => { model.set(k, v); model.save_changes(); };const T = (x, y, t, a = {}) => { const n = make("text", { x, y, ...a }, t); svg.append(n); return n; }, R = (x, y, width, height, fill, o = 1, a = {}) => { const n = make("rect", { x, y, width: Math.max(0, width), height: Math.max(0, height), rx: 3, fill, "fill-opacity": o, ...a }); svg.append(n); return n; };
+      const G = [["Passes in training", "count", [["fixed4", "always 4"], ["random", "random, 1 to 8"]]], ["Mark the answer", "score", [["last", "after the last pass"], ["every", "after every pass"]]], ["Learn through", "cut", [["None", "all passes"], ["4", "last 4"], ["2", "last 2"]]]];
+      const btn = G.flatMap(([t, k, L]) => { const bar = div("bar"), s = document.createElement("span"); s.textContent = t; s.style.minWidth = "128px"; bar.append(s); box.append(bar); return L.map(([v, u]) => { const b = button(u, () => set(k, v)); bar.append(b); return [k, v, b]; }); }); box.append(svg, say); el.append(box);
+      const X = t => 50 + (t - 1) * 42, Y = v => 228 - (v - .6) * 490, f = v => (100 * v).toFixed(1) + "%";
+      const draw = () => { const n = model.get("count"), c = model.get("cut"), now = `${n}|${model.get("score")}|${n === "fixed4" && c === "4" ? "None" : c}`, d = RUNS[now]; btn.forEach(([k, v, b]) => b.setAttribute("aria-pressed", model.get(k) === v)); svg.replaceChildren(); const fix = n === "fixed4"; R(fix ? X(4) - 5 : X(1) - 5, 26, fix ? 10 : X(8) - X(1) + 10, 202, C.old, .18); T(50, 16, "Right answers after 600 steps of training", { class: "big" }); T(690, 16, "shaded: pass counts seen in training", { "text-anchor": "end" });
+        [.6, .8, 1].forEach(v => { svg.append(make("line", { x1: 45, x2: 690, y1: Y(v), y2: Y(v), class: "grid" })); T(38, Y(v) + 4, Math.round(100 * v) + "%", { "text-anchor": "end" }); }); for (let t = 1; t <= 16; t++) T(X(t), 246, t, { "text-anchor": "middle" }); T(370, 266, "passes when used", { "text-anchor": "middle" });
+        const line = (v, c, w, o) => svg.append(make("polyline", { points: path(v.map((y, i) => [X(i + 1), Y(Math.max(.6, y))])), fill: "none", stroke: c, "stroke-width": w, "stroke-opacity": o })); Object.entries(RUNS).forEach(([k, v]) => { if (k !== now) line(v, C.old, 1.5, .4); }); line(d, C.loop, 3.5, 1); d.forEach((y, i) => svg.append(make("circle", { cx: X(i + 1), cy: Y(Math.max(.6, y)), r: 4, fill: C.loop })));
+        say.innerHTML = `<b>${f(d[0])} right after 1 pass, ${f(d[3])} after 4, ${f(d[15])} after 16.</b> ` + (c !== "None" && !(fix && c === "4") ? "Learning only through the last passes saves memory. But the early passes prepare what the later ones need, and now nobody tells them." : model.get("score") === "every" ? "Marking every pass helps the first one, but hurts all later ones here. The shared layer is also asked for answers still out of reach, and learns to guess." : fix ? "The best of the ten here, even at 16 passes. This loop sees its input every time, so it stays steady." : "No single pass count gets all the training, so each is slightly weaker than its specialist."); };
+      return listen(model, ["count", "score", "cut"], draw);
+    } };
+    """
+    )
+    _css = BASE_CSS
+    count = traitlets.Unicode("fixed4").tag(sync=True)
+    score = traitlets.Unicode("last").tag(sync=True)
+    cut = traitlets.Unicode("None").tag(sync=True)
+
+
+@app.class_definition(hide_code=True)
+class Gate(anywidget.AnyWidget):
+    """The best exit shares for four errors, with a reward for keeping options open."""
+
+    _esm = (
+        BASE
+        + r"""
+    export default { render({ model, el }) {
+      const box = div("pg"), bar = div("bar"), svg = make("svg", { viewBox: "0 0 740 236" }), say = div("say"), put = l => { model.set("loss", l); model.save_changes(); };
+      bar.append(button("Early in training", () => put([2.4, 2.45, 2.5, 2.55])), button("Late in training", () => put([2.3, 2.2, 2.16, 2.15]))); const [kn, show] = knobs(model, [["beta", "Reward for spreading, β", 1, 40, 1, v => (v / 100).toFixed(2)]]); box.append(bar, kn, svg, say); el.append(box);
+      const Y = l => 190 - (l - 2) * 200, live = make("g"), hands = make("g"); svg.append(make("text", { x: 20, y: 16, class: "big" }, "Error after each pass (drag)"), make("text", { x: 400, y: 16, class: "big" }, "Share of words that stop there"), live, hands);
+      const move = (i, v) => { const l = [...model.get("loss")]; l[i] = Math.round(clamp(v, 2.05, 2.7) * 100) / 100; put(l); };
+      const dots = [0, 1, 2, 3].map(i => { const c = make("circle", { r: 9, fill: C.old, class: "handle", tabindex: 0, role: "slider", "aria-label": `Error after pass ${i + 1}` }); hands.append(c); follow(svg, c, (x, y) => move(i, 2 + (190 - y) / 200)); arrows(c, (dx, dy) => move(i, model.get("loss")[i] + .01 * Math.sign(dx + dy))); return c; });
+      const draw = () => { show(); live.replaceChildren(); const L = model.get("loss"), B = model.get("beta") / 100, low = Math.min(...L), e = L.map(l => Math.exp((low - l) / B)), z = e.reduce((x, y) => x + y), p = e.map(v => v / z);
+        L.forEach((l, i) => { const x = 20 + i * 82, X = 400 + i * 82, h = 140 * p[i]; live.append(make("rect", { x, y: Y(l), width: 62, height: 190 - Y(l), rx: 4, fill: C.old, "fill-opacity": .4 }), make("text", { x: x + 31, y: 208, "text-anchor": "middle" }, `pass ${i + 1}`), make("text", { x: x + 31, y: 226, "text-anchor": "middle" }, l.toFixed(2)), make("rect", { x: X, y: 190 - h, width: 62, height: Math.max(1, h), rx: 4, fill: C.loop }), make("text", { x: X + 31, y: 183 - h, "text-anchor": "middle", class: "ink2" }, (100 * p[i]).toFixed(0) + "%"), make("text", { x: X + 31, y: 208, "text-anchor": "middle" }, `pass ${i + 1}`)); dots[i].setAttribute("cx", x + 31); dots[i].setAttribute("cy", Y(l)); });
+        const top = Math.max(...p), m = p.indexOf(top); say.innerHTML = top > .85 ? `<b>Collapse: nearly every word stops after pass ${m + 1}.</b> ${m < 3 ? "The later passes are hardly trained any more, so they never get the chance to become better. Raise β." : "Every word now pays for all four passes, easy or not."}` : `<b>Every pass keeps a share,</b> so every pass keeps learning. ${top - Math.min(...p) < .06 ? "But with β this high, the gate no longer listens to the errors." : "Lower β to see the gate slam shut."}`; };
+      return listen(model, ["loss", "beta"], draw);
+    } };
+    """
+    )
+    _css = BASE_CSS
+    loss = traitlets.List([2.4, 2.45, 2.5, 2.55]).tag(sync=True)
+    beta = traitlets.Int(2).tag(sync=True)
+
+
+@app.class_definition(hide_code=True)
+class Whole(anywidget.AnyWidget):
+    """Everything at once: each place's answer after each pass, and a rule for stopping."""
+
+    _esm = (
+        BASE
+        + NET
+        + r"""
+    export default { render({ model, el }) {
+      const box = div("pg"), svg = make("svg", { viewBox: "0 0 740 300" }), say = div("say"), key = JSON.stringify; const set = (k, v) => { model.set(k, v); model.save_changes(); };const T = (x, y, t, a = {}) => { const n = make("text", { x, y, ...a }, t); svg.append(n); return n; }, R = (x, y, width, height, fill, o = 1, a = {}) => { const n = make("rect", { x, y, width: Math.max(0, width), height: Math.max(0, height), rx: 3, fill, "fill-opacity": o, ...a }); svg.append(n); return n; };
+      const nets = { again: unpack(LOOPW, true), once: unpack(FORGETW, false) }, MAPS = { short: [[4, 9, 14, 2], [8, 1, 13, 5], [3, 10, 6, 15], [7, 0], [11], [12]], long: [[4, 9, 14, 2, 11, 7, 0, 12, 5, 1, 13], [8, 15], [3, 10, 6]] };
+      const G = [["Map", "map", [["short", "Short streams"], ["long", "Long streams"]]], ["Input shown", "input", [["again", "before every pass"], ["once", "only once"]]], ["Stop", "stop", [["no", "after 12 passes"], ["yes", "when no answer changed"]]]];
+      const btn = G.flatMap(([t, k, L]) => { const bar = div("bar"), s = document.createElement("span"); s.textContent = t; s.style.minWidth = "90px"; bar.append(s); box.append(bar); return L.map(([v, u]) => { const b = button(u, () => set(k, v)); bar.append(b); return [k, v, b]; }); }); box.append(svg, say); el.append(box);
+      const draw = () => { btn.forEach(([k, v, b]) => b.setAttribute("aria-pressed", model.get(k) === v)); const s = MAPS[model.get("map")], N = 12, A = runLoop(nets[model.get("input")], nextOf(s), N).map(l => l.answers.map(a => a.say)), lake = lakeOf(s), far = Array(NP).fill(0); s.forEach(x => x.forEach((p, i) => { far[p] = i; })); let end = N; if (model.get("stop") === "yes") for (let t = 1; t < N; t++) if (key(A[t]) === key(A[t - 1])) { end = t + 1; break; }
+        const order = [...Array(NP).keys()].sort((a, b) => far[a] - far[b] || a - b), W = 39; svg.replaceChildren(); T(66, 14, "place", { "text-anchor": "end" }); T(66, 30, "steps", { "text-anchor": "end" }); T(78 + 8 * W, 296, "one column per place, ordered by steps to its lake", { "text-anchor": "middle" }); for (let t = 0; t < N; t++) T(66, 53 + t * 20, `pass ${t + 1}`, { "text-anchor": "end" });
+        order.forEach((p, c) => { const x = 78 + c * W; T(x + 17, 14, p, { "text-anchor": "middle", class: "big" }); T(x + 17, 30, far[p], { "text-anchor": "middle" }); for (let t = 0; t < N; t++) { const y = 40 + t * 20, on = t < end; R(x, y, W - 4, 18, on ? (A[t][p] === lake[p] ? C.good : C.bad) : "none", .9, on ? {} : { stroke: C.old, "stroke-opacity": .3 }); if (on) T(x + 17, y + 13, A[t][p], { "text-anchor": "middle", style: "fill:#fff;font-size:11px;font-weight:700" }); } });
+        const ok = A[end - 1].filter((v, p) => v === lake[p]).length, once = model.get("input") === "once"; say.innerHTML = `<b>${ok} of 16 right after ${end} passes.</b> ` + (model.get("stop") === "yes" ? `Stopping when two passes agree saved ${N - end} of ${N} passes${once ? ", and hid the weakness of this loop: it stops before it drifts away" : ""}.` : once ? "This loop finds the answers, then drifts away from them." : "Red turns green from left to right: near places first, far ones later. After that, extra passes only confirm."); };
+      return listen(model, ["map", "input", "stop"], draw);
+    } };
+    """
+    )
+    _css = BASE_CSS
+    map = traitlets.Unicode("long").tag(sync=True)
+    input = traitlets.Unicode("once").tag(sync=True)
+    stop = traitlets.Unicode("no").tag(sync=True)
+
+
 @app.cell(hide_code=True)
 def _():
     mo.md("""
@@ -790,6 +903,30 @@ def _():
 @app.cell(hide_code=True)
 def _():
     mo.md("""
+    ### Choices that shape the loop
+
+    Three training decisions matter: how many passes, which passes get marked, and how far back learning travels. Cutting that journey short saves memory, so large models do it. Here are ten ways to train the looped model of the next section, each averaged over two runs.
+    """)
+    return
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.ui.anywidget(Recipe())
+    return
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.md("""
+    So varying the passes isn't always worth it. It helped the model above that saw its input only once (32% instead of 5% after 40 passes), but not this steadier one.
+    """)
+    return
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.md("""
     ## 4. Turn an ordinary model into a looped one
 
     Section 3 showed how fragile a loop can be. Can a model that never looped learn it afterwards? Yes, if it starts gently. This two-layer model knows only short streams.
@@ -833,6 +970,22 @@ def _():
             ),
         ]
     )
+    return
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.md("""
+    ### Which layers can take it?
+
+    Our toy has two layers; a real model has dozens. Here is an ordinary small language model, [SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M), with some layers run twice and *no* training at all. All 465 possible stretches were measured on Wikipedia text.
+    """)
+    return
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.ui.anywidget(Surgery())
     return
 
 
@@ -894,8 +1047,51 @@ def _():
 
 @app.cell(hide_code=True)
 def _():
-    mo.md("""
+    mo.md(r"""
     On 3,000 maps, stopping at 90% sure gives 99.5% right answers with 2.2 passes on average. The idea is as old as the [Universal Transformer](https://arxiv.org/abs/1807.03819) (2018). [Mixture-of-Recursions](https://arxiv.org/abs/2507.10524) lets a small router choose for each word. The catch in practice: words in one batch must wait for each other.
+
+    ### When the exit gate collapses
+
+    Large models often *learn* when to stop, with a small gate that picks a pass for each word. Early in training, later passes are still bad, so the gate avoids them. Then they are never trained. A reward for spreading the exits, with strength $\beta$, prevents this.
+    """)
+    return
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.ui.anywidget(Gate())
+    return
+
+
+@app.cell(hide_code=True)
+def _():
+    proof(
+        [
+            (
+                r"J(p) = \sum_t p_t L_t + \beta \sum_t p_t \log p_t",
+                "Cost: the average error, plus β times a term that is lowest when exits are spread out.",
+            ),
+            (
+                r"q_t = \frac{1}{Z}\, e^{-L_t / \beta}",
+                "Our candidate: passes with a small error get a larger share. Z makes them add up to 1.",
+            ),
+            (
+                r"J(p) = \beta \sum_t p_t \log \frac{p_t}{q_t} - \beta \log Z",
+                "Solve the candidate for the errors, and put them into J.",
+            ),
+            (
+                r"J \text{ is smallest when } p = q",
+                "That sum is a distance between p and q: never negative, and 0 only when they are equal.",
+            ),
+        ]
+    )
+    return
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.md("""
+    The blue bars show this best possible gate. [Ouro](https://arxiv.org/abs/2510.25741) trains with such a reward. [Closing the loop](https://arxiv.org/abs/2610.00673) saw the collapse with β = 0.05 and recovered with 0.15 and a slow start.
 
     ### Is looping better than simply growing?
 
@@ -906,7 +1102,35 @@ def _():
     | stored numbers | the looped model, clearly, on reasoning; it also computes more |
     | computing in training | long the ordinary model. [GLM-5.4](https://docs.z.ai/guides/llm/glm-5.4)'s makers still found that for looping from scratch, so they converted a trained model. [Loopie](https://arxiv.org/abs/2607.16051) and Inkling 2 Mini report the opposite for their designs |
     | knowledge of facts | the model with more stored numbers. Inkling 2 Mini's fact tests hardly changed with more passes |
+
+    [Closing the loop](https://arxiv.org/abs/2610.00673) trained three models on the same data, so its numbers *can* be compared (% right):
+
+    | | Stored numbers | Computing per word | Maths problems (GSM8K) | Knowledge (MMLU) |
+    | :--- | ---: | ---: | ---: | ---: |
+    | small, ordinary | 1.4B | 1× | 69.1 | 46.5 |
+    | looped, 1 pass | 1.4B | 1× | 60.7 | 40.8 |
+    | looped, 3 passes | 1.4B | 3× | 81.6 | 55.9 |
+    | looped, 4 passes | 1.4B | 4× | **83.3** | 56.8 |
+    | large, ordinary | 3.9B | 3× | 82.8 | **58.2** |
+
+    With equal computing (3×), the loop nearly ties on maths with about a third of the stored numbers. On knowledge the gap is wider.
     """)
+    return
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.md("""
+    ### Put it together
+
+    One column per place, one row per pass. This loop saw its input only once. Repair it in two different ways.
+    """)
+    return
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.ui.anywidget(Whole())
     return
 
 
