@@ -998,7 +998,7 @@ def _():
     | :--- | :--- | :--- |
     | **Loop everything, gently** | one learned number mixes the input back in, starting almost closed | [Qwen3-1.7B](https://arxiv.org/abs/2610.00673): looping it untouched made it worse, the gate made it better, for under 1% of the original training |
     | **Loop the middle** | first layers read, last layers write, the middle repeats | [LoopRes](https://arxiv.org/abs/2611.31094): average score 43.2 to 55.8, compared with the same extra training without loops |
-    | **Squeeze** | replace many layers by a few shared ones, plus a small correction per pass ([LoRA](lora_and_qlora.html)) | [Relaxed recursive transformers](https://arxiv.org/abs/2410.20672): 9 layers looped twice, made from Gemma's 18, keep most of its quality |
+    | **Squeeze** | replace many layers by a few shared ones, plus a small correction per pass ([LoRA](../training-neural-networks/lora_and_qlora.html)) | [Relaxed recursive transformers](https://arxiv.org/abs/2410.20672): 9 layers looped twice, made from Gemma's 18, keep most of its quality |
 
     The first two buy more thinking for more computing. The third buys a smaller model. Removing layers does damage, so [McLeish et al.](https://arxiv.org/abs/2511.07384) first let the model recover on ordinary text and raise the number of passes slowly.
     """)

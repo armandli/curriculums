@@ -26,13 +26,42 @@ WORKERS = min(4, os.cpu_count() or 1)
 SUBJECTS = {
     "mathematics": "Mathematics",
     "statistics": "Statistics",
-    "machine-learning": "Machine learning",
+    "machine-learning": "Machine learning basics",
+    "training-neural-networks": "Training neural networks",
+    "transformer-architecture": "Transformer architecture",
+    "language-models": "Language models",
+    "generative-models": "Generative models",
+    "vision-and-multimodal": "Vision and multimodal models",
+    "reinforcement-learning": "Reinforcement learning",
     "signal-processing": "Signal processing",
     "finance": "Finance and trading",
     "algorithms": "Algorithms",
     "programming-languages": "Programming languages",
     "software-architecture": "Software architecture",
     "papers": "Research papers",
+}
+# Lessons once published under machine-learning/. Their old addresses redirect to the new ones.
+MOVED_FROM_MACHINE_LEARNING = {
+    "activation_functions",
+    "autoencoders_and_vaes",
+    "deep_q_networks",
+    "diffusion_ddpm_ddim",
+    "diffusion_language_models",
+    "embedding_models",
+    "flash_attention",
+    "flow_matching_reflow",
+    "kv_cache_optimization",
+    "linear_attention_and_ttt",
+    "looped_transformers",
+    "lora_and_qlora",
+    "mixed_precision_training",
+    "monte_carlo_tree_search",
+    "muon_optimizer",
+    "policy_gradients_to_ppo",
+    "post_training",
+    "segment_anything",
+    "system_1_decision_models",
+    "tokenization",
 }
 RUNTIMES = {"wasm": "Interactive", "static": "Read only"}
 
@@ -99,6 +128,21 @@ def render_index(entries: list[tuple[Path, dict]]) -> str:
     return template.replace("<!-- NOTEBOOKS -->", "\n".join(sections))
 
 
+def write_redirects(entries: list[tuple[Path, dict]]) -> None:
+    for path, meta in entries:
+        if path.stem not in MOVED_FROM_MACHINE_LEARNING or path.parent.name == "machine-learning":
+            continue
+        target = f"../{path.parent.name}/{path.stem}.html"
+        old = SITE / "machine-learning" / f"{path.stem}.html"
+        old.parent.mkdir(parents=True, exist_ok=True)
+        old.write_text(
+            f'<!doctype html><meta charset="utf-8"><title>{html.escape(meta["title"])}</title>'
+            f'<link rel="canonical" href="{target}"><meta http-equiv="refresh" content="0; url={target}">'
+            f'<p>This lesson has moved: <a href="{target}">{html.escape(meta["title"])}</a></p>\n',
+            encoding="utf-8",
+        )
+
+
 def main() -> None:
     wanted = sys.argv[1:]
     entries = [
@@ -137,6 +181,7 @@ def main() -> None:
         sys.exit(f"{failures} notebook(s) failed to export.")
 
     (SITE / "index.html").write_text(render_index(entries), encoding="utf-8")
+    write_redirects(entries)
     (SITE / ".nojekyll").touch()
     print(f"Built {len(entries)} notebook(s) into {SITE.relative_to(ROOT)}/")
 

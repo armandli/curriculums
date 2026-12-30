@@ -885,7 +885,7 @@ def _():
 @app.cell(hide_code=True)
 def _():
     mo.md("""
-    A language model has far too many replies for such a formula, so **RLHF** climbs towards the same goal by trying: write replies, score them, make the good ones likelier. The classic choice is PPO, explained in [Policy gradients, from REINFORCE to PPO](policy_gradients_to_ppo.html). The pupil below uses a simpler relative. Its judge learned from comparisons, like yours.
+    A language model has far too many replies for such a formula, so **RLHF** climbs towards the same goal by trying: write replies, score them, make the good ones likelier. The classic choice is PPO, explained in [Policy gradients, from REINFORCE to PPO](../reinforcement-learning/policy_gradients_to_ppo.html). The pupil below uses a simpler relative. Its judge learned from comparisons, like yours.
     """)
     return
 

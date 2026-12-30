@@ -23,7 +23,7 @@ uv run python -m http.server -d site      # preview it at http://localhost:8000
 ## Add a notebook
 
 1. Create `notebooks/<subject>/<name>.py`. The subjects are listed in `scripts/build.py`. The
-   [Muon optimizer notebook](notebooks/machine-learning/muon_optimizer.py) is a worked example.
+   [Muon optimizer notebook](notebooks/training-neural-networks/muon_optimizer.py) is a worked example.
 2. Start the file with its packages and its entry on the index page:
 
    ```python
