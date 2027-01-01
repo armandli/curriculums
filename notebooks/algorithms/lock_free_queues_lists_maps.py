@@ -69,7 +69,11 @@ with app.setup:
     NAMES = {"0": "empty", "A": "A", "B": "B"}
     _start = ["last = tail", "next = last.next"]
     _end = ["CAS(last.next, nothing, node)", "CAS(tail, last, node)"]
+    _fill = ["t = tail", "c = place[t]", "if filled: CAS(tail, t, t+1), start again", "CAS(place[t], free, value)", "CAS(tail, t, t + 1)"]
+    _claim = ["t = tail", "CAS(tail, t, t + 1)", "place[t] = value, ready"]
     LINES = {
+        "claim": [_claim, [*_claim, "pop: if place[head] isn't ready: try again", "take it, head = head + 1"]],
+        "fill": [_fill, [*_fill, "pop: CAS(place[head], filled, free)", "CAS(head, h, h + 1)"]],
         "wait": [[*_start, "if next: start again", *_end]] * 2,
         "help": [[*_start, "if next: CAS(tail, last, next), start again", *_end]] * 2,
         "unlink": [
@@ -120,15 +124,30 @@ with app.setup:
         LockFreeList<int, double> prices;  // always sorted by key
         prices.insert(20, 2.5);
         prices.erase(20);
+
+        FixedQueue<int, 64> bells;  // room for 64
+        if (!bells.push(7)) std::cout << "full: try again later\\n";
+        bells.pop();  // 7
+
+        GrowingStack<std::string> plates;
+        plates.push("blue");
+        plates.push("white");
+        std::cout << *plates.pop() << " is on top\\n";  // white
     }
     """).strip()
 
     THREADS = [1, 2, 4, 8, 12, 24]
     SPEED = {  # million operations per second, median of five runs of benchmark_containers.cpp
-        "queue hammer lock": [75.6, 44.1, 23.3, 32.2, 32.9, 32.3],
-        "queue hammer lockfree": [34.8, 14.4, 5.01, 3.63, 2.8, 3.13],
-        "queue busy lock": [0.276, 0.54, 1.06, 0.881, 0.744, 0.772],
-        "queue busy lockfree": [0.274, 0.538, 1.05, 1.95, 2.29, 2.22],
+        "queue hammer lock": [76.7, 46.9, 22.0, 30.6, 31.5, 31.7],
+        "queue hammer lockfree": [35.5, 13.9, 9.45, 3.7, 2.88, 2.89],
+        "fixed hammer lockfree": [73.3, 10.8, 7.66, 2.99, 2.34, 2.35],
+        "stack hammer lock": [75.7, 47.7, 21.6, 33.8, 35.6, 35.2],
+        "stack hammer lockfree": [43.1, 24.0, 10.8, 3.0, 2.03, 2.14],
+        "queue busy lock": [0.28, 0.551, 1.06, 0.798, 0.707, 0.762],
+        "queue busy lockfree": [0.279, 0.546, 1.06, 2.05, 2.32, 2.26],
+        "fixed busy lockfree": [0.279, 0.544, 1.05, 2.01, 2.29, 2.3],
+        "stack busy lock": [0.279, 0.553, 1.05, 0.968, 0.803, 0.878],
+        "stack busy lockfree": [0.279, 0.547, 1.07, 2.09, 2.32, 2.26],
         "list lock": [3.87, 2.27, 1.15, 2.03, 2.05, 2.0],
         "list lockfree": [2.11, 4.11, 7.83, 13.2, 14.0, 14.9],
         "map read lock": [30.9, 13.7, 9.07, 14.6, 12.5, 13.4],
@@ -149,6 +168,7 @@ with app.setup:
     #include <functional>
     #include <optional>
     #include <stdexcept>
+    #include <type_traits>
     #include <utility>
     #include <vector>
 
@@ -262,6 +282,87 @@ with app.setup:
                 } else if (head.compare_exchange_strong(first, next)) {
                     // head was still `first`, so `next` wasn't retired before we announced it
                     T value = std::move(*next->value);  // `next` is the new empty node
+                    hazards.retire(first);
+                    return value;
+                }
+            }
+        }
+    };
+
+    // ---- Fixed-size queue: no new nodes, any number of threads ----
+    // T must fill 4 bytes: an int, a float, or the number of a bigger item that is stored elsewhere.
+    template <class T, std::uint32_t N>
+    class FixedQueue {
+        static_assert(std::is_arithmetic_v<T> && sizeof(T) == 4);
+        static_assert(N >= 2 && std::has_single_bit(N), "N must be a power of 2, so that turns can wrap around");
+        struct Place { T value; std::uint32_t turn; };  // 8 bytes: one compare-and-swap changes both
+        static_assert(std::atomic<Place>::is_always_lock_free);
+
+        // Push number t uses place t % N. Its turn says what may happen there next:
+        // t: free for push t.   t + 1: filled, ready for pop t.   t + N: free again, for push t + N.
+        std::atomic<Place> places[N];
+        alignas(128) std::atomic<std::uint32_t> head{0};  // the next pop, or one behind
+        alignas(128) std::atomic<std::uint32_t> tail{0};  // the next push, or one behind
+
+    public:
+        FixedQueue() { for (std::uint32_t i = 0; i < N; ++i) places[i] = Place{T{}, i}; }
+
+        bool push(T value) {  // false: the queue is full
+            while (true) {
+                std::uint32_t t = tail;
+                Place seen = places[t % N];
+                if (seen.turn == t) {  // free: fill it
+                    if (!places[t % N].compare_exchange_strong(seen, {value, t + 1})) continue;
+                    tail.compare_exchange_strong(t, t + 1);  // failed? Then someone helped us
+                    return true;
+                }
+                if (seen.turn == t + 1) tail.compare_exchange_strong(t, t + 1);  // filled, but tail is behind: help
+                else if (seen.turn == t + 1 - N) return false;  // still holds the value from one round ago
+            }
+        }
+
+        std::optional<T> pop() {  // nothing: the queue is empty
+            while (true) {
+                std::uint32_t h = head;
+                Place seen = places[h % N];
+                if (seen.turn == h + 1) {  // filled: take it
+                    if (!places[h % N].compare_exchange_strong(seen, {T{}, h + N})) continue;
+                    head.compare_exchange_strong(h, h + 1);
+                    return seen.value;
+                }
+                if (seen.turn == h + N) head.compare_exchange_strong(h, h + 1);  // taken, but head is behind: help
+                else if (seen.turn == h) return std::nullopt;  // not filled yet
+            }
+        }
+    };
+
+    // ---- Growing stack: last in, first out, as long as there is memory (Treiber, 1986) ----
+    template <class T>
+    class GrowingStack {
+        struct Node { T value; Node* next; };
+        std::atomic<Node*> top{nullptr};
+
+    public:
+        GrowingStack() = default;
+        GrowingStack(const GrowingStack&) = delete;
+        ~GrowingStack() {
+            for (Node* n = top; n;) delete std::exchange(n, n->next);
+        }
+
+        void push(T value) {
+            Node* node = new Node{std::move(value), top};
+            while (!top.compare_exchange_weak(node->next, node)) {
+            }  // a failed swap has loaded the newest top into node->next
+        }
+
+        std::optional<T> pop() {  // nothing: the stack is empty
+            Hazards hazards;
+            while (true) {
+                Node* first = hazards.protect(0, top);  // now nobody deletes it, or uses its address again
+                if (!first) return std::nullopt;
+                Node* expected = first;
+                if (top.compare_exchange_strong(expected, first->next)) {
+                    T value = std::move(first->value);  // others may read next, but not value
                     hazards.retire(first);
                     return value;
                 }
@@ -533,6 +634,19 @@ with app.setup:
         }
     };
 
+    struct LockedStack {
+        std::mutex mutex;
+        std::vector<Number> items;
+        void push(Number x) { std::lock_guard g(mutex); items.push_back(x); }
+        std::optional<Number> pop() {
+            std::lock_guard g(mutex);
+            if (items.empty()) return std::nullopt;
+            Number x = items.back();
+            items.pop_back();
+            return x;
+        }
+    };
+
     struct LockedList {
         std::mutex mutex;
         std::list<std::pair<Number, Number>> items;
@@ -587,6 +701,12 @@ with app.setup:
                 auto use = [rest](auto& q) { return [&q, rest](Number& x) { q.push(x); x = work(x, rest); q.pop(); x = work(x, rest); }; };
                 measure(rest ? "queue busy lock" : "queue hammer lock", threads, use(locked));
                 measure(rest ? "queue busy lockfree" : "queue hammer lockfree", threads, use(lockfree));
+                static FixedQueue<std::uint32_t, 1024> fixed;
+                static LockedStack locked_stack;
+                static GrowingStack<Number> stack;
+                measure(rest ? "fixed busy lockfree" : "fixed hammer lockfree", threads, use(fixed));
+                measure(rest ? "stack busy lock" : "stack hammer lock", threads, use(locked_stack));
+                measure(rest ? "stack busy lockfree" : "stack hammer lockfree", threads, use(stack));
             }
             measure("list lock", threads, mix(*list1, SHORT, 10));
             measure("list lockfree", threads, mix(*list2, SHORT, 10));
@@ -673,6 +793,77 @@ def queue_threads(mode, w):
 
     w.update(next={"0": None, "A": None, "B": None}, tail="0")
     return push, push
+
+
+@app.function(hide_code=True)
+def ring_threads(mode, w):
+    """Both push one value into a ring of 4 places, then B pops one. A place is [value, state or turn]."""
+    fill = mode == "fill"
+    places = w["places"] = [["", n if fill else "free"] for n in range(4)]
+    w.update(head=0, tail=0)
+
+    def push(me, v):
+        while True:
+            yield 0
+            t = v["t"] = w["tail"]
+            w["say"] = f"{me} notes that the next push goes to place {t}."
+            yield 1
+            if not fill:
+                if w["tail"] != t:
+                    w["say"] = f"{me}'s swap fails: place {t} was claimed. It starts again."
+                    continue
+                w["tail"], places[t][1] = t + 1, "claimed"
+                w["say"] = f"{me} has claimed place {t}, but there is nothing in it yet."
+                yield 2
+                places[t][:] = [me, "ready"]
+                w["say"] = f"{me} fills place {t} and says that it is ready."
+                return
+            turn = places[t][1]
+            v["turn"] = turn
+            if turn != t:
+                w["say"] = f"Place {t} has turn {turn}, so it was used already, but {me} read tail = {t}. Is tail behind?"
+                yield 2
+                moved = w["tail"] == t
+                w["tail"] += moved
+                w["say"] = f"{me} helps: it moves tail on." if moved else "Tail has already moved. Good."
+                continue
+            w["say"] = f"Place {t} has turn {t}: it is free for push {t}."
+            yield 3
+            if places[t][1] != t:
+                w["say"] = f"{me}'s swap fails: somebody was faster. It starts again."
+                continue
+            places[t][:] = [me, t + 1]
+            w["say"] = f"One swap filled place {t} and changed its turn to {t + 1}: ready. But tail is now one behind."
+            yield 4
+            moved = w["tail"] == t
+            w["tail"] += moved
+            w["say"] = f"{me} moves tail on." if moved else f"{me}'s swap fails, because somebody moved tail for it. Fine!"
+            return
+
+    def push_and_pop(me, v):
+        yield from push(me, v)
+        h = w["head"]
+        if fill:
+            yield 5
+            v["h"], v["got"] = h, places[h][0]
+            places[h][:] = ["", h + 4]
+            w["say"] = f"B takes {v['got']}'s value. Turn {h + 4}: place {h} is free for push {h + 4}, one round later."
+            yield 6
+            w["head"] += 1
+            w["say"] = "B moves head on."
+            return
+        yield 3
+        while places[h][1] != "ready":
+            w["say"] = f"Place {h} isn't ready, and values must leave in order. B's own value is ready, but B can't reach it."
+            yield 3
+        w["say"] = f"Place {h} is ready."
+        yield 4
+        v["got"] = places[h][0]
+        places[h][:] = ["", "free"]
+        w["head"] += 1
+        w["say"] = f"B takes {v['got']}'s value and moves head on."
+
+    return push, push_and_pop
 
 
 @app.function(hide_code=True)
@@ -795,7 +986,8 @@ def chain_of(w):
 def replay_steps(mode, order):
     """Run one order from the start. Returns the world, the next lines and the local variables."""
     w, local = {"say": ""}, {"A": {}, "B": {}}
-    make = queue_threads if mode in ("wait", "help") else list_threads if mode in ("unlink", "mark") else hazard_threads
+    makers = {"wait": queue_threads, "help": queue_threads, "claim": ring_threads, "fill": ring_threads}
+    make = makers.get(mode) or (list_threads if mode in ("unlink", "mark") else hazard_threads)
     threads = {n: f(n, local[n]) for n, f in zip("AB", make(mode, w))}
     line = {n: next(t) for n, t in threads.items()}
     for name in order:
@@ -815,6 +1007,8 @@ def judge(mode, order):
             seen.append(at)
             at = w["next"][at]
         return ready, sorted(seen) == ["0", "A", "B"] and w["tail"] == seen[-1]
+    if mode in ("claim", "fill"):
+        return ready, [p[0] for p in w["places"]] in (["", "A", "", ""], ["", "B", "", ""]) and (w["head"], w["tail"]) == (1, 2)
     if mode in ("unlink", "mark"):
         return ready, [k for k in chain_of(w) if not w["next"][k][1]] == [10, 25, 30]
     return ready, not w["crash"]
@@ -824,11 +1018,13 @@ def judge(mode, order):
 @functools.cache
 def squares(mode):
     """For a queue: can B finish if A stops after k steps? Otherwise: every order, right or wrong."""
-    if mode not in ("wait", "help"):
+    if mode not in ("wait", "help", "claim", "fill"):
         return explore(lambda order: judge(mode, order))
     found = []
-    for k in range(6):
+    for k in range(8):
         order = "A" * k
+        if k and replay_steps(mode, order[:-1])[1]["A"] is None:
+            break
         while len(order) < k + 16 and replay_steps(mode, order)[1]["B"] is not None:
             order += "B"
         found.append((order, replay_steps(mode, order)[1]["B"] is None))
@@ -863,6 +1059,15 @@ def picture(mode, w, line):
         boxes += [[*at["head"], "head", "tag", False, False, ""], [*at["tail"], "tail", "tag", False, False, ""]]
         arrow(at["head"], at["0"])
         arrow(at["tail"], at[w["tail"]])
+    elif mode in ("claim", "fill"):
+        for n, (text, state) in enumerate(w["places"]):
+            x = 90 + 140 * n
+            note = f"place {n}: " + (f"turn {state}" if mode == "fill" else state)
+            boxes.append([x, 62, text, text or "grey", not text, False, note])
+        for name, side in (("head", -1), ("tail", 1)):
+            x = 90 + 140 * w[name]
+            boxes.append([x + 37 * side, 138, name, "tag", False, False, ""])
+            arrows.append([x + 37 * side, 118, x + 16 * side, 84, "grey", False])
     elif mode in ("unlink", "mark"):
         at = {10: (70, 66), 20: (230, 66), 30: (530, 66), 25: (380, 130)}
         inside = chain_of(w)
@@ -1030,13 +1235,13 @@ class Stepper(anywidget.AnyWidget):
       const draw = () => { const o = model.get("out"), order = model.get("order"); if (!o.boxes) return; mark(o.mode); undo.disabled = zero.disabled = !order; const all = model.get("squares"), w = all.filter(a => !a[1]).length; bad.style.display = w ? "" : "none";
         let g = `<defs>${["A", "B", "grey"].map(k => `<marker id="lq-${k}" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z" fill="${C[k]}"/></marker>`).join("")}</defs>`;
         o.arrows.forEach(([a, b, c, d, k, arc]) => g += `<path d="${arc ? `M${a - 8} ${b - 20} C ${a + 40} ${b - 62} ${c - 40} ${d - 62} ${c + 12} ${d - 22}` : `M${a} ${b} L${c} ${d}`}" fill="none" stroke="${C[k]}" stroke-width="2.5" marker-end="url(#lq-${k})"/>`);
-        o.boxes.forEach(([x, y, t, k, dash, wrong, note]) => { const tag = k === "tag", wide = k === "wide", W = wide ? 190 : 68, c = tag || wide ? C.free : col(k); g += `<rect x="${x - W / 2}" y="${y - 19}" width="${W}" height="38" rx="${tag ? 19 : 7}" fill="${tag || wide ? C.grey : c}" fill-opacity="${dash ? .08 : tag || wide ? .15 : .3}" stroke="${wrong ? C.bad : tag || wide ? C.grey : c}" stroke-width="${wrong ? 3.5 : 2}" ${dash ? 'stroke-dasharray="5 4"' : ""}/><text x="${x}" y="${y + 5}" text-anchor="middle" style="font-weight:700">${esc(t)}</text>`; if (note) g += `<text x="${x}" y="${note.startsWith("marked") ? y - 27 : y + 35}" text-anchor="middle" style="${wrong ? "font-weight:700" : ""}">${note}</text>`; });
+        o.boxes.forEach(([x, y, t, k, dash, wrong, note]) => { const tag = k === "tag", wide = k === "wide", W = wide ? 190 : 68, c = tag || wide ? C.free : col(k); g += `<rect x="${x - W / 2}" y="${y - 19}" width="${W}" height="38" rx="${tag ? 19 : 7}" fill="${tag || wide ? C.grey : c}" fill-opacity="${dash ? .08 : tag || wide ? .15 : .3}" stroke="${wrong ? C.bad : tag || wide ? C.grey : c}" stroke-width="${wrong ? 3.5 : 2}" ${dash ? 'stroke-dasharray="5 4"' : ""}/><text x="${x}" y="${y + 5}" text-anchor="middle" style="font-weight:700">${esc(t)}</text>`; if (note) g += `<text x="${x}" y="${/^(marked|place)/.test(note) ? y - 27 : y + 35}" text-anchor="middle" style="${wrong ? "font-weight:700" : ""}">${note}</text>`; });
         pic.innerHTML = svg(600, 174, g);
         for (const n of ["A", "B"]) { const [b, pre, vars] = panel[n]; b.disabled = o.line[n] === null; pre.innerHTML = o.code[n].map((t, i) => `<div style="${o.line[n] === i ? `background:${C[n]}44` : ""}${t.includes("CAS") ? `;color:${C.free};font-weight:700` : ""}">${esc(t)}</div>`).join(""); vars.textContent = o.line[n] === null ? "finished" : Object.entries(o.vars[n]).map(([k, v]) => `${k} = ${v ?? "nothing"}`).join(", ") || "\u00a0"; }
         const over = o.line.A === null && o.line.B === null, stuck = o.queue && /B{10}$/.test(order) && o.line.B !== null, wrong = (over && !o.right) || o.crash;
         say.innerHTML = (wrong ? `<b style="color:${C.bad}">✗ Wrong.</b> ` : stuck ? `<b style="color:${C.bad}">✗ B is stuck.</b> ` : over ? `<b style="color:${C.good}">✓ Right.</b> ` : o.queue && o.line.B === null ? `<b style="color:${C.good}">✓ B is done</b>, whatever A does. ` : "") + (esc(o.say) || "<b>You decide who takes the next step.</b>");
         if (shown !== o.mode) { shown = o.mode; dots.innerHTML = ""; all.forEach(([s, ok], i) => { const b = button("", () => save(model, { order: s })); b.title = o.queue ? `A stops after ${i} steps` : s; b.setAttribute("aria-label", `${b.title}, ${ok ? "right" : "wrong"}`); b.style.background = ok ? C.good : C.bad; b.dataset.s = s; dots.append(b); });
-          count.innerHTML = o.queue ? `<b>Stop A for good after 0, 1, … 5 steps:</b> can B still finish? ${w ? "Not always (red)." : "Always."} Click one.` : `<b>All ${all.length} possible orders:</b> ${w ? `${w} go${w === 1 ? "es" : ""} wrong (red).` : "none goes wrong."} Click one to replay it.`; }
+          count.innerHTML = o.queue ? `<b>Stop A for good after 0, 1, … ${all.length - 1} steps:</b> can B still finish? ${w ? "Not always (red)." : "Always."} Click one.` : `<b>All ${all.length} possible orders:</b> ${w ? `${w} go${w === 1 ? "es" : ""} wrong (red).` : "none goes wrong."} Click one to replay it.`; }
         dots.querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", b.dataset.s === order)); };
       return listen(model, ["out"], draw);
     } };
@@ -1060,7 +1265,7 @@ class Stepper(anywidget.AnyWidget):
         self.out = {
             **picture(self.mode, w, line),
             "mode": self.mode,
-            "queue": self.mode in ("wait", "help"),
+            "queue": self.mode in ("wait", "help", "claim", "fill"),
             "line": line,
             "vars": {n: {k: NAMES.get(v, v) for k, v in seen.items()} for n, seen in local.items()},
             "say": w["say"],
@@ -1135,7 +1340,7 @@ class Bets(anywidget.AnyWidget):
     threads = traitlets.List(THREADS).tag(sync=True)
     rounds = traitlets.List([]).tag(sync=True)
     round = traitlets.Int(0).tag(sync=True)
-    bets = traitlets.List([""] * 5).tag(sync=True)
+    bets = traitlets.List([""] * 7).tag(sync=True)
 
 
 @app.cell(hide_code=True)
@@ -1155,7 +1360,7 @@ def _():
         A["1. Queue:<br/>help each other"] -->|"change the middle,<br/>not the end"| B["2. List: mark,<br/>then unlink"]
         B -->|"long lists are slow:<br/>add signposts"| C["3. Map: one list,<br/>many entrances"]
         C -->|"removed nodes<br/>pile up"| D["4. When is it<br/>safe to delete?"]
-        D -->|"put it<br/>together"| E["5. Complete code:<br/>is it faster?"]
+        D -->|"use all<br/>of it"| E["5. Two more containers<br/>6. Complete code"]
     """)
     return
 
@@ -1397,9 +1602,75 @@ def _():
     mo.md(r"""
     This needs all threads to agree on one order of these steps, so the code uses the strictest memory order, `seq_cst`. It also cures the **ABA problem**: a node that someone announces can't be used again. In Java, C# or Go, the garbage collector does this work.
 
-    ## 5. Complete code: is it faster?
+    ## 5. Two more containers, same ideas
 
-    Everything in one C++20 file, without other libraries:
+    **A queue of fixed size** makes no nodes, so there is nothing to delete. Its places form a ring: after the last one, pushing starts again at the first, if that is free.
+
+    The obvious recipe: claim a place, then fill it. Here A was stopped in between, and B pushed its own value and now wants to pop one. **Keep stepping only B.** Then choose *Fill, then move on*, step A three times, and again only B.
+    """)
+    return
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.ui.anywidget(
+        Stepper(modes=[["claim", "Claim, then fill"], ["fill", "Fill, then move on"]], mode="claim", order="AABBBB")
+    )
+    return
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.md(r"""
+    A claimed but empty place tells nobody what A wanted to put there, so **nobody can help**. Popular fixed-size queues [work like this](https://github.com/rigtorp/MPMCQueue): they use no lock, but they aren't lock-free.
+
+    The cure is to put the value and a **turn number** side by side, and change both with one swap. Then only `tail` is left to move, and anyone can do that: Section 1 again. The price is that the value must be small. The turn also tells when the queue is full:
+    """)
+    return
+
+
+@app.cell(hide_code=True)
+def _():
+    proof(
+        [
+            (r"\text{push } t \text{ uses place } t \bmod N", "The ring has N places. Pushes and pops are numbered 0, 1, 2, …"),
+            (r"\text{turn: } t \to t+1 \to t+N", "Free for push t, then filled for pop t, then free for push t + N, which is next to use this place."),
+            (r"\text{tail} = t, \;\; \text{turn} = t+1-N", "Say a push reads these two. So the value of push t − N is still in its place."),
+            (r"\text{pops } t-N, \ldots, t-1 \text{: not yet}", "Pops go in order, because head moves on only after its own pop is done."),
+            (r"\text{pushes } t-N, \ldots, t-1 \text{: done}", "Tail has reached t, and it moves on only after its own push is done."),
+            (r"\text{N values are inside: really full}", "At the moment we read the turn. In the same way, turn = h at the head means really empty."),
+        ]
+    )
+    return
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.md(r"""
+    **A stack that grows without a limit** you have already seen: it is the picture in Section 4, where `head` is the top. A push makes a new node and swaps it in. A pop announces the top node, checks, swaps, and puts the node aside for deletion. Only memory limits it.
+    """)
+    return
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.ui.tabs(
+        {
+            "Fixed-size queue": mo.md(f"```cpp\n{part('// ---- Fixed-size', '// ---- Growing')}\n```"),
+            "Growing stack": mo.md(f"```cpp\n{part('// ---- Growing', '// ---- Sorted list')}\n```"),
+        }
+    )
+    return
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.md(r"""
+    The stack in [the first lesson](lock_free_data_structures.html) has a fixed size and needs a version tag against the ABA problem. This one needs no tag, because the address of an announced node can't be used again.
+
+    ## 6. Complete code: is it faster?
+
+    Everything in one C++20 file, without other libraries. The file also holds the two containers from Section 5:
     """)
     return
 
@@ -1412,7 +1683,7 @@ def _():
             mo.ui.tabs(
                 {
                     "Use it": _code(USE),
-                    "Queue": _code(part("// ---- Queue", "// ---- Sorted list")),
+                    "Queue": _code(part("// ---- Queue", "// ---- Fixed-size")),
                     "List": _code(part("// ---- Sorted list", "// ---- Hash map")),
                     "Map": _code(part("// ---- Hash map", None)),
                     "Hazard pointers": _code(part("// ---- Hazard pointers", "// ---- Queue")),
@@ -1429,14 +1700,14 @@ def _():
     mo.md(r"""
     | Idea | Find it in |
     | :--- | :--- |
-    | Help | `push` and `pop`: `tail.compare_exchange_strong(last, next)` |
+    | Help | `push` and `pop`: `tail.compare_exchange_strong(last, next)`. In the fixed-size queue: `(t, t + 1)` and `(h, h + 1)` |
     | Mark, then unlink | `erase`: `next` with its lowest bit set to 1. `find` unlinks marked nodes |
     | Signposts | `signpost`, and `reverse` for the backwards bits |
     | Announce, then check | `protect`, and in `find` the lines with `goto again` |
 
-    **How was it tested?** With 60,000 short runs of 4 threads, checking each time that some order of taking turns explains every answer; with tools that find races and misused memory (ThreadSanitizer, AddressSanitizer); and with the mark or the announcements removed, which these tests did catch. That is strong evidence, but no proof. For important programs, prefer a library with many users.
+    **How was it tested?** With 120,000 short runs of 4 threads, checking each time that some order of taking turns explains every answer; with tools that find races and misused memory (ThreadSanitizer, AddressSanitizer); and with parts removed, such as the mark or the announcements, which these tests did catch. That is strong evidence, but no proof. For important programs, prefer a library with many users.
 
-    **Now bet.** The opponents use a lock around an ordinary queue, list or map.
+    **Now bet.** The opponents use a lock around an ordinary queue, stack, list or map.
     """)
     return
 
@@ -1461,6 +1732,22 @@ def _():
                     "free": SPEED["queue busy lockfree"],
                     "winner": "free",
                     "why": "Up to 4 threads there is no difference. Beyond that, threads queue for the lock, and sleeping and waking cost more than the push.",
+                },
+                {
+                    "name": "Busy fixed-size queue",
+                    "ask": "Back to <b>no other work</b>, but now with the fixed-size queue, which makes no nodes.",
+                    "lock": SPEED["queue hammer lock"],
+                    "free": SPEED["fixed hammer lockfree"],
+                    "winner": "lock",
+                    "why": "Without new nodes, a single thread is about twice as fast as with the growing queue. But with more threads, all still fight over head and tail, and that costs far more than making nodes.",
+                },
+                {
+                    "name": "Calmer stack",
+                    "ask": "The growing stack, again with <b>about 2 microseconds of own work</b> after each push and each pop.",
+                    "lock": SPEED["stack busy lock"],
+                    "free": SPEED["stack busy lockfree"],
+                    "winner": "free",
+                    "why": "The same picture as for the calmer queue: no difference up to 4 threads, then the lock falls behind. What matters is how often threads meet, more than which structure they share.",
                 },
                 {
                     "name": "Sorted list",
@@ -1520,6 +1807,7 @@ def _():
     | :--- | :--- |
     | a queue between exactly one pusher and one popper | a ring buffer, which needs no CAS at all ([see the first lesson](lock_free_data_structures.html)) |
     | a queue for many threads | a queue with a lock, unless a stopped thread must not stop the others |
+    | a queue that must not fill the memory | a fixed-size queue. `push` says when it is full |
     | a map for many threads | a map with many locks first. Lock-free if measurements ask for it |
     | to change two things together, such as moving a key between two maps | a lock. Each operation here is safe alone, but two in a row are not one |
     | an exact size, or a picture of the whole map at one moment | a lock |

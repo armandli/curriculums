@@ -1370,7 +1370,7 @@ def _():
 @app.cell(hide_code=True)
 def _():
     mo.md(r"""
-    **Next:** [Lock-free queues, lists and maps](lock_free_queues_lists_maps.html) builds complete ones, and shows how hazard pointers work inside. In practice, retries are rarely as unfair as the worst case: [Alistarh, Censor-Hillel and Shavit](https://arxiv.org/abs/1311.3200) show why. The stack in this lesson is known as the **Treiber stack**, after R. Kent Treiber (IBM, 1986).
+    **Next:** [Lock-free queues, lists and maps](lock_free_queues_lists_maps.html) builds complete ones, adds a stack without a size limit, and shows how hazard pointers work inside. In practice, retries are rarely as unfair as the worst case: [Alistarh, Censor-Hillel and Shavit](https://arxiv.org/abs/1311.3200) show why. The stack in this lesson is known as the **Treiber stack**, after R. Kent Treiber (IBM, 1986).
     """)
     return
 
